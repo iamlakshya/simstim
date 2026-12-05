@@ -334,6 +334,13 @@ nav.sidebar ul ul {
 	color: var(--sl-color-white);
 	font-size: 0.875em;
 }
+.sl-markdown-content img {
+	display: block;
+	max-width: 100%;
+	height: auto;
+	border: 1px solid var(--sl-color-hairline-light);
+	border-radius: 8px;
+}
 
 /* Code blocks on a touch screen, where the copy button always shows: the
    button is opaque and fades into the block, so no code shows through or

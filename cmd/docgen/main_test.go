@@ -162,6 +162,34 @@ func TestSitePages(t *testing.T) {
 			t.Errorf("%s: %v", f, err)
 		}
 	}
+	sb, err := os.ReadFile(filepath.Join(out, "generated", "sidebar.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nav []tab
+	if err := json.Unmarshal(sb, &nav); err != nil {
+		t.Fatal(err)
+	}
+	if len(nav) < 2 || nav[0].Label != "Docs" || nav[1].Label != "Reference" {
+		t.Fatalf("tabs order = %+v, want Docs then Reference", nav)
+	}
+	var docLabels []string
+	for _, it := range nav[0].Items {
+		docLabels = append(docLabels, it.Label)
+		if it.Label == "Guides" {
+			if len(it.Items) == 0 {
+				t.Fatal("Guides group has no task subgroups")
+			}
+			for _, sub := range it.Items {
+				if !sub.Collapsed {
+					t.Errorf("Guides subgroup %q is expanded by default, want collapsed", sub.Label)
+				}
+			}
+		}
+	}
+	if got, want := strings.Join(docLabels, ","), "Overview,Get started,Guides,Concepts,Help"; got != want {
+		t.Errorf("Docs sidebar order = %q, want %q", got, want)
+	}
 	page, _ := os.ReadFile(filepath.Join(out, "content", "docs", "how-to", "install.md"))
 	for _, want := range []string{"srcPath: \"docs/how-to/install.md\"\n", "editUrl: \"https://github.com/o/r/edit/main/docs/how-to/install.md\"\n", "](../../contributing/releasing/#checking-a-release)"} {
 		if !strings.Contains(string(page), want) {

@@ -9,7 +9,7 @@
 <div
 	class="sandbox"
 	role="img"
-	aria-label="A sandbox wall (process, gVisor or microVM) holds the agent with workspace access only, no API keys and no direct connection to model hosts. Requests travel over a private link to the host egress gateway outside the wall, which holds Claude setup-token, Codex ChatGPT sign-in and API keys in memory, allows public and LAN destinations by default while refusing the host's own interfaces, loopback, cloud metadata and direct model APIs (narrowable with network.lan = false, balanced or locked), and connects upstream over verified TLS."
+	aria-label="Every session runs behind a sandbox wall (process, gVisor or microVM) that sees only its workspace and holds no API keys. Requests pass over a private link to the host egress gateway outside the wall, where your Claude subscription, ChatGPT sign-in and API keys stay in memory only. By default the gateway allows public and local-network sites while refusing your host itself, cloud metadata and direct model API calls, and you can narrow access at any time."
 >
 	<svg class="wide" viewBox="0 0 900 276" aria-hidden="true" focusable="false">
 		{/* Sandbox wall */}
@@ -48,10 +48,10 @@
 		<text class="tx ink" x="400" y="119">Codex ChatGPT (/gw/chatgpt)</text>
 
 		<rect class="node" x="384" y="141" width="7" height="7"></rect>
-		<text class="tx ink" x="400" y="149">API keys &amp; [secrets]</text>
+		<text class="tx ink" x="400" y="149">API keys &amp; bound secrets</text>
 
 		<path class="subrule" d="M384 172H628"></path>
-		<text class="tx sm" x="384" y="198">open + LAN · no host or IMDS</text>
+		<text class="tx sm" x="384" y="198">open + LAN · no host or metadata</text>
 		<text class="tx sm accent" x="384" y="222">credentials in memory only</text>
 
 		{/* Verified TLS to upstream */}
@@ -105,10 +105,10 @@
 		<text class="tx ink" x="48" y="320">Codex ChatGPT (/gw/chatgpt)</text>
 
 		<rect class="node" x="32" y="338" width="7" height="7"></rect>
-		<text class="tx ink" x="48" y="346">API keys &amp; [secrets]</text>
+		<text class="tx ink" x="48" y="346">API keys &amp; bound secrets</text>
 
 		<path class="subrule" d="M32 362H348"></path>
-		<text class="tx sm" x="32" y="382">open + LAN · no host or IMDS</text>
+		<text class="tx sm" x="32" y="382">open + LAN · no host or metadata</text>
 		<text class="tx sm accent" x="32" y="400">credentials in memory only</text>
 
 		{/* TLS wire */}

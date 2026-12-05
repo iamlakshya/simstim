@@ -58,7 +58,7 @@ func sidebar(docs string, pages map[string]string) ([]tab, error) {
 	var guides []item
 	for _, sec := range howto.sections() {
 		if g := howto.items("docs/how-to", pages, func(l link) bool { return l.section == sec && !placed[l.target] }); len(g) > 0 {
-			guides = append(guides, item{Label: sec, Items: g})
+			guides = append(guides, item{Label: sec, Collapsed: true, Items: g})
 		}
 	}
 	docsTab := tab{

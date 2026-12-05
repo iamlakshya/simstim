@@ -11,11 +11,11 @@ const cols = [
 	{
 		title: 'Docs',
 		links: [
+			['Docs overview', '/docs/'],
 			['Install', '/how-to/install/'],
-			['Getting started', '/tutorials/getting-started/'],
-			['Guides', '/how-to/'],
-			['Sandboxes', '/how-to/sandboxes/'],
-			['How it works', '/explanation/how-it-works/'],
+			['Tutorials', '/tutorials/'],
+			['How-to guides', '/how-to/'],
+			['Concepts', '/explanation/'],
 			['Security model', '/explanation/security/'],
 			['Common questions', '/faq/'],
 		],
@@ -52,23 +52,26 @@ const cols = [
 					No tracking, no cookies, and no requests to anyone else: this site loads only its own files. Open source,
 					under the Apache License 2.0.
 				</p>
-				{cols.map((c) => (
-					<div>
-						<h2>{c.title}</h2>
-						<ul>
-							{c.links.map(([label, path]) => (
-								<li>
-									<a href={base + path}>{label}</a>
-								</li>
-							))}
-							{c.title === 'Project' && repo && (
-								<li>
-									<a href={repo}>Source on GitHub</a>
-								</li>
-							)}
-						</ul>
-					</div>
-				))}
+				{cols.map((c) => {
+					const id = `foot-${c.title.toLowerCase()}`;
+					return (
+						<nav aria-labelledby={id}>
+							<h2 id={id}>{c.title}</h2>
+							<ul>
+								{c.links.map(([label, path]) => (
+									<li>
+										<a href={base + path}>{label}</a>
+									</li>
+								))}
+								{c.title === 'Project' && repo && (
+									<li>
+										<a href={repo}>Source on GitHub</a>
+									</li>
+								)}
+							</ul>
+						</nav>
+					);
+				})}
 			</div>
 		)
 	}
