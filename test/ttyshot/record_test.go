@@ -34,6 +34,18 @@ func TestAnimatedSVGKeepsEachRowOnce(t *testing.T) {
 	if !strings.Contains(svg, "prefers-reduced-motion") || !strings.Contains(svg, `class="p p0 l"`) {
 		t.Error("reduced motion does not show the last frame")
 	}
+	if strings.Contains(svg, "g.p{opacity:0;animation:") {
+		t.Errorf("g.p uses animation shorthand, which resets .pN animation-name:\n%s", svg)
+	}
+	for _, want := range []string{
+		"g.p{opacity:0;animation-duration:4.00s;animation-timing-function:steps(1,end);animation-iteration-count:infinite}",
+		"@media (prefers-reduced-motion:reduce){g.p{animation:none}g.l{opacity:1}}",
+		".p0{animation-name:k0}",
+	} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("animated SVG missing %q:\n%s", want, svg)
+		}
+	}
 }
 
 func TestWriteCast(t *testing.T) {

@@ -234,7 +234,10 @@ func pieceCSS(pieces []*rowPiece, end time.Duration) string {
 	total := end.Seconds()
 	pct := func(d time.Duration) float64 { return 100 * d.Seconds() / total }
 	var css strings.Builder
-	fmt.Fprintf(&css, "g.p{opacity:0;animation:%.2fs steps(1,end) infinite}", total)
+	// Use animation longhands on g.p so its (0,1,1) selector never resets
+	// animation-name from the (0,1,0) .pN rules; reduced motion still overrides
+	// .pN with g.p{animation:none}.
+	fmt.Fprintf(&css, "g.p{opacity:0;animation-duration:%.2fs;animation-timing-function:steps(1,end);animation-iteration-count:infinite}", total)
 	fmt.Fprint(&css, "@media (prefers-reduced-motion:reduce){g.p{animation:none}g.l{opacity:1}}")
 	for i, p := range pieces {
 		fmt.Fprintf(&css, "@keyframes k%d{", i)
