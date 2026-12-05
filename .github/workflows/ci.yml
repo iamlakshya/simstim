@@ -203,7 +203,7 @@ jobs:
       - name: Import-layer lint rule tests
         run: scripts/test-lint-layers.sh
       - name: Known vulnerabilities in the code we call
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - name: No dead code, tests included
         run: |
           out=$(GOTOOLCHAIN=auto go run golang.org/x/tools/cmd/deadcode@v0.38.0 -test ./...)

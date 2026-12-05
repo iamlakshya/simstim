@@ -74,7 +74,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Known vulnerabilities in the code we call
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
   issues:
     # The only job that may write, and only on the daily run. It checks the
