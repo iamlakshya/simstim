@@ -126,20 +126,28 @@ func TestSSHProxyAmbiguousHintUsesDottedTargetNotSSHProxy(t *testing.T) {
 }
 
 type deadlineCheckingLifecycle struct {
-	client.Lifecycle
-	sawDeadline bool
+	tr        client.Transport
+	deadlines []bool
 }
 
-func (l *deadlineCheckingLifecycle) Transport(ctx context.Context, interactive bool) (client.Transport, error) {
-	_, l.sawDeadline = ctx.Deadline()
-	return l.Lifecycle.Transport(ctx, interactive)
+func (*deadlineCheckingLifecycle) Status(context.Context) (string, error) {
+	return client.MachineRunning, nil
+}
+func (*deadlineCheckingLifecycle) Start(context.Context) error   { return nil }
+func (*deadlineCheckingLifecycle) Stop(context.Context) error    { return nil }
+func (*deadlineCheckingLifecycle) Destroy(context.Context) error { return nil }
+
+func (l *deadlineCheckingLifecycle) Transport(ctx context.Context, _ bool) (client.Transport, error) {
+	_, ok := ctx.Deadline()
+	l.deadlines = append(l.deadlines, ok)
+	return l.tr, nil
 }
 
 func TestOpenSSHProxyBackendBoundsHostTransportTimeout(t *testing.T) {
 	th := newTestHost(t)
 	id := newSession(t, "web", "sleep", "60")
 
-	lc := &deadlineCheckingLifecycle{Lifecycle: &localShellLifecycle{home: th.h.Home}}
+	lc := &deadlineCheckingLifecycle{tr: th.tr}
 	provName := "ssh-proxy-deadline-test-" + id
 	client.RegisterProvider(provName, func(client.Host) (client.Lifecycle, error) {
 		return lc, nil
@@ -158,8 +166,13 @@ func TestOpenSSHProxyBackendBoundsHostTransportTimeout(t *testing.T) {
 		t.Fatalf("openSSHProxyBackend: %v", err)
 	}
 	cleanup()
-	if !lc.sawDeadline {
-		t.Fatal("openSSHProxyBackend called HostTransport without a deadline")
+	if len(lc.deadlines) < 2 {
+		t.Fatalf("Transport calls = %d (%v), want at least 2 (resolve dial + HostTransport)", len(lc.deadlines), lc.deadlines)
+	}
+	for i, saw := range lc.deadlines {
+		if !saw {
+			t.Fatalf("Transport call %d had no deadline (deadlines=%v)", i, lc.deadlines)
+		}
 	}
 }
 

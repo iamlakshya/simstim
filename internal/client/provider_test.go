@@ -231,7 +231,7 @@ func TestWakeTimeoutReturnsUserErrorAndUsesStore(t *testing.T) {
 	}
 	argsLog := filepath.Join(dir, "ssh.args")
 	fakeSSH := filepath.Join(binDir, "ssh")
-	fakeSSHScript := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + argsLog + "'\nexit 255\n"
+	fakeSSHScript := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + ShellQuote(argsLog) + "\nexit 255\n"
 	if err := os.WriteFile(fakeSSH, []byte(fakeSSHScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,9 @@ func TestWakeTimeoutReturnsUserErrorAndUsesStore(t *testing.T) {
 	}
 
 	h := Host{Name: "sleepy", SSH: "sleepy.example", Provider: &Provider{Script: providerScript, WakeOnAttach: true}}
-	err = wakeWithTiming(WithStore(context.Background(), st), h, 40*time.Millisecond, 10*time.Millisecond)
+	// Allow enough headroom for the first atomic SSH wrapper write (fsync on
+	// macOS APFS under parallel test load) plus fake ssh startup before timing out.
+	err = wakeWithTiming(WithStore(context.Background(), st), h, 1*time.Second, 25*time.Millisecond)
 	var ue *UserError
 	if !errors.As(err, &ue) || ue.Code != "wake_timeout" || ue.Kind != KindTimeout || ue.Hint == "" {
 		t.Fatalf("wake timeout err = %v, want UserError(wake_timeout, KindTimeout) with hint", err)
