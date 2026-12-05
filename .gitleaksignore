@@ -37,3 +37,9 @@ c55dbe7f214937c34da3795283e446d0f074cd5d:internal/supervisor/image_save_test.go:
 c55dbe7f214937c34da3795283e446d0f074cd5d:internal/supervisor/image_save_test.go:generic-api-key:454
 c0d655a045b321c8a113fcef96885b59b14d5b63:internal/supervisor/service_rules_linux_test.go:github-pat:47
 c0d655a045b321c8a113fcef96885b59b14d5b63:internal/supervisor/service_rules_linux_test.go:github-oauth:48
+
+# Same four non-secret code, test expectation and gVisor SHA-256 digest lines on the squash merge to main.
+9049eb7fc692ea0d4c74bd5faeb2de3acc5c36a5:internal/host/holder_state.go:generic-api-key:101
+9049eb7fc692ea0d4c74bd5faeb2de3acc5c36a5:internal/render/policy_log_test.go:generic-api-key:104
+9049eb7fc692ea0d4c74bd5faeb2de3acc5c36a5:internal/wallpins/gvisor.go:sentry-access-token:52
+9049eb7fc692ea0d4c74bd5faeb2de3acc5c36a5:internal/wallpins/gvisor.go:sentry-access-token:67
