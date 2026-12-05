@@ -3,8 +3,6 @@
 package supply
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +12,14 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func processDumpable() (int, error) {
+	v, err := unix.PrctlRetInt(unix.PR_GET_DUMPABLE, 0, 0, 0, 0)
+	if err != nil {
+		return -1, fmt.Errorf("prctl PR_GET_DUMPABLE: %w", err)
+	}
+	return v, nil
+}
 
 func fdStatfsFlags(fd int) (int64, error) {
 	var st unix.Statfs_t
@@ -57,41 +63,33 @@ func execFallbackDirs(storePath string) []string {
 	return out
 }
 
-func createUnlinkedWritableFile(dirfd int) (int, error) {
-	// Prefer O_TMPFILE|O_EXCL so the inode never has a directory entry at all
-	// and cannot be linked back into the directory tree.
-	wfd, err := unix.Openat(dirfd, ".", unix.O_RDWR|unix.O_TMPFILE|unix.O_EXCL|unix.O_CLOEXEC, 0o600)
-	if err == nil {
-		return wfd, nil
-	}
-	if !errors.Is(err, unix.EOPNOTSUPP) && !errors.Is(err, unix.EISDIR) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EACCES) {
-		return -1, fmt.Errorf("openat tmpfile: %w", err)
-	}
-	return createUnlinkedNamedFile(dirfd)
-}
-
-func createUnlinkedNamedFile(dirfd int) (int, error) {
-	var rnd [12]byte
-	if _, rerr := rand.Read(rnd[:]); rerr != nil {
-		return -1, fmt.Errorf("random suffix: %w", rerr)
-	}
-	name := ".verified-exec-" + hex.EncodeToString(rnd[:])
-	wfd, err := unix.Openat(dirfd, name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+// createAnonymousExecFile creates an anonymous regular file inside dirfd using
+// O_TMPFILE|O_EXCL:
+//   - No directory entry ever exists (nlink == 0 from creation), so a same-UID
+//     process watching the directory cannot race an unlink and retain a writer.
+//   - O_EXCL forbids linkat(2) from ever attaching a path name to the inode.
+//
+// Because Linux allows a same-UID owner to chmod an inode through a dumpable
+// process's /proc/<pid>/fd/<n>, callers must additionally require either
+// kernel-enforced fs-verity on the staged inode or a non-dumpable process
+// (PR_GET_DUMPABLE == 0) from before creation until exec.
+func createAnonymousExecFile(dirfd int, mode uint32) (int, error) {
+	wfd, err := unix.Openat(dirfd, ".", unix.O_RDWR|unix.O_TMPFILE|unix.O_EXCL|unix.O_CLOEXEC, mode)
 	if err != nil {
-		return -1, fmt.Errorf("openat staged file: %w", err)
-	}
-	if uerr := unix.Unlinkat(dirfd, name, 0); uerr != nil {
-		_ = unix.Close(wfd)
-		return -1, fmt.Errorf("unlink staged file: %w", uerr)
+		return -1, fmt.Errorf("openat O_TMPFILE|O_EXCL: %w", err)
 	}
 	return wfd, nil
+}
+
+func isOTmpfileUnsupported(err error) bool {
+	return errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EISDIR) || errors.Is(err, unix.EINVAL)
 }
 
 func isRetryableDirWriteError(err error) bool {
 	return errors.Is(err, unix.ENOSPC) || errors.Is(err, unix.EDQUOT) || errors.Is(err, unix.EFBIG)
 }
 
-func copyToVerifiedUnlinkedFile(src *os.File, storePath string, spec VerifiedSpec, copyOps verifiedCopyOps) (*VerifiedFile, error) {
+func copyToVerifiedUnlinkedFile(src *os.File, storePath string, spec VerifiedSpec, ops fsverityIOOps, copyOps verifiedCopyOps) (*VerifiedFile, error) {
 	statfsFn := copyOps.fstatfsFlags
 	if statfsFn == nil {
 		statfsFn = fdStatfsFlags
@@ -100,11 +98,21 @@ func copyToVerifiedUnlinkedFile(src *os.File, storePath string, spec VerifiedSpe
 	if dirsFn == nil {
 		dirsFn = execFallbackDirs
 	}
+	openTmpFn := copyOps.openTmpfile
+	if openTmpFn == nil {
+		openTmpFn = createAnonymousExecFile
+	}
+	getDumpable := copyOps.getDumpable
+	if getDumpable == nil {
+		getDumpable = processDumpable
+	}
+	dumpable, dumpErr := getDumpable()
+	nonDumpable := dumpErr == nil && dumpable == 0
 	dirs := dirsFn(storePath)
 
 	var reasons []string
 	for _, dir := range dirs {
-		vf, retryReason, err := tryStageVerifiedUnlinkedInDir(src, dir, spec, statfsFn)
+		vf, retryReason, err := tryStageVerifiedUnlinkedInDir(src, dir, spec, nonDumpable, getDumpable, ops, statfsFn, openTmpFn)
 		if err != nil {
 			return nil, err
 		}
@@ -120,31 +128,72 @@ func copyToVerifiedUnlinkedFile(src *os.File, storePath string, spec VerifiedSpe
 	if len(reasons) > 0 {
 		detail = strings.Join(reasons, "; ")
 	}
-	return nil, fmt.Errorf("supply: cannot stage executable copy of %s because executable memfd is blocked and no writable executable temporary directory is available (%s). Try: enable fs-verity on the runtime store, set TMPDIR to a writable directory not mounted noexec, or set vm.memfd_noexec=1", spec.Name, detail)
+	return nil, fmt.Errorf("supply: cannot safely stage executable copy of %s because executable memfd is blocked and no directory provided an immutable or non-dumpable O_TMPFILE copy (%s). Try: enable fs-verity on the runtime store, stage inside a non-dumpable process (PR_SET_DUMPABLE=0), or set vm.memfd_noexec=1", spec.Name, detail)
 }
 
-func tryStageVerifiedUnlinkedInDir(src *os.File, dir string, spec VerifiedSpec, statfsFn func(int) (int64, error)) (*VerifiedFile, string, error) {
+func openVerifiedStageWriteFD(
+	dir string,
+	nonDumpable bool,
+	statfsFn func(int) (int64, error),
+	openTmpFn func(int, uint32) (int, error),
+) (*os.File, string) {
 	dirfd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, fmt.Sprintf("%s: %v", dir, err), nil
+		return nil, fmt.Sprintf("%s: %v", dir, err)
 	}
 	flags, err := statfsFn(dirfd)
 	if err != nil {
 		_ = unix.Close(dirfd)
-		return nil, fmt.Sprintf("%s: statfs: %v", dir, err), nil
+		return nil, fmt.Sprintf("%s: statfs: %v", dir, err)
 	}
 	if flags&unix.ST_NOEXEC != 0 {
 		_ = unix.Close(dirfd)
-		return nil, dir + ": mounted noexec", nil
+		return nil, dir + ": mounted noexec"
 	}
 
-	wfd, err := createUnlinkedWritableFile(dirfd)
+	initMode := uint32(0o500)
+	if !nonDumpable {
+		// FS_IOC_ENABLE_VERITY requires owner write permission on the inode;
+		// without non-dumpable isolation we only accept the file if fs-verity
+		// succeeds, which atomically fails with ETXTBSY if any writer remains.
+		initMode = 0o700
+	}
+	wfd, err := openTmpFn(dirfd, initMode)
 	_ = unix.Close(dirfd)
 	if err != nil {
-		return nil, fmt.Sprintf("%s: %v", dir, err), nil
+		if isOTmpfileUnsupported(err) {
+			return nil, dir + ": O_TMPFILE unsupported"
+		}
+		return nil, fmt.Sprintf("%s: %v", dir, err)
 	}
 
 	wf := os.NewFile(uintptr(wfd), "verified-exec-write")
+	wflags, err := statfsFn(int(wf.Fd()))
+	if err != nil {
+		_ = wf.Close()
+		return nil, fmt.Sprintf("%s: statfs file: %v", dir, err)
+	}
+	if wflags&unix.ST_NOEXEC != 0 {
+		_ = wf.Close()
+		return nil, dir + ": mounted noexec"
+	}
+	return wf, ""
+}
+
+func tryStageVerifiedUnlinkedInDir(
+	src *os.File,
+	dir string,
+	spec VerifiedSpec,
+	nonDumpable bool,
+	getDumpable func() (int, error),
+	ops fsverityIOOps,
+	statfsFn func(int) (int64, error),
+	openTmpFn func(int, uint32) (int, error),
+) (*VerifiedFile, string, error) {
+	wf, retryReason := openVerifiedStageWriteFD(dir, nonDumpable, statfsFn, openTmpFn)
+	if wf == nil {
+		return nil, retryReason, nil
+	}
 	closeWF := func() {
 		if wf != nil {
 			_ = wf.Close()
@@ -152,14 +201,6 @@ func tryStageVerifiedUnlinkedInDir(src *os.File, dir string, spec VerifiedSpec, 
 		}
 	}
 	defer closeWF()
-
-	wflags, err := statfsFn(int(wf.Fd()))
-	if err != nil {
-		return nil, fmt.Sprintf("%s: statfs file: %v", dir, err), nil
-	}
-	if wflags&unix.ST_NOEXEC != 0 {
-		return nil, dir + ": mounted noexec", nil
-	}
 
 	if _, err := src.Seek(0, io.SeekStart); err != nil {
 		return nil, "", fmt.Errorf("supply: rewind %s: %w", spec.Name, err)
@@ -178,20 +219,16 @@ func tryStageVerifiedUnlinkedInDir(src *os.File, dir string, spec VerifiedSpec, 
 		return nil, "", newDigestMismatchError(spec, fmt.Sprintf("file size %d differs from expected %d bytes", n, spec.Size))
 	}
 
-	if err := unix.Fchmod(int(wf.Fd()), 0o500); err != nil {
-		return nil, fmt.Sprintf("%s: chmod: %v", dir, err), nil
-	}
 	var wst unix.Stat_t
 	if err := unix.Fstat(int(wf.Fd()), &wst); err != nil {
 		return nil, fmt.Sprintf("%s: fstat write fd: %v", dir, err), nil
 	}
-	if wst.Nlink != 0 || wst.Mode&unix.S_IFMT != unix.S_IFREG || wst.Mode&0o777 != 0o500 || wst.Size != spec.Size {
+	if wst.Nlink != 0 || wst.Mode&unix.S_IFMT != unix.S_IFREG || wst.Size != spec.Size {
 		return nil, "", fmt.Errorf("supply: staged executable for %s failed metadata check (nlink=%d mode=0%o size=%d)", spec.Name, wst.Nlink, wst.Mode, wst.Size)
 	}
 
-	// Reopen read-only via /proc/self/fd/<wfd> and close the write descriptor
-	// before hashing so i_writecount drops to 0 (preventing ETXTBSY and any
-	// further writes through this process) before we verify the SHA-256.
+	// Reopen read-only via /proc/self/fd/<wfd> and close our write descriptor
+	// immediately so i_writecount drops to 0 before fs-verity and hashing.
 	rfd, err := unix.Open(fmt.Sprintf("/proc/self/fd/%d", wf.Fd()), unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	closeWF()
 	if err != nil {
@@ -204,6 +241,19 @@ func tryStageVerifiedUnlinkedInDir(src *os.File, dir string, spec VerifiedSpec, 
 			_ = rf.Close()
 		}
 	}()
+
+	verityEnabled, err := enableStagedFSVerity(rf, spec, nonDumpable, ops)
+	if err != nil {
+		return nil, "", err
+	}
+	if !verityEnabled {
+		if !nonDumpable {
+			return nil, dir + ": fs-verity unsupported in dumpable process", nil
+		}
+		if dval, derr := getDumpable(); derr != nil || dval != 0 {
+			return nil, "", fmt.Errorf("supply: process became dumpable while staging %s. Try: keep PR_SET_DUMPABLE=0 or enable fs-verity", spec.Name)
+		}
+	}
 
 	var rst unix.Stat_t
 	if err := unix.Fstat(int(rf.Fd()), &rst); err != nil {
@@ -225,4 +275,47 @@ func tryStageVerifiedUnlinkedInDir(src *os.File, dir string, spec VerifiedSpec, 
 		Digest: gotHex,
 		Size:   n,
 	}, "", nil
+}
+
+// enableStagedFSVerity tries to enable kernel fs-verity on rf (an O_RDONLY
+// anonymous O_TMPFILE descriptor with zero writers open from this process) and
+// always restores mode 0500 afterwards. ETXTBSY (an attacker holding an open
+// writer) fails closed immediately.
+func enableStagedFSVerity(rf *os.File, spec VerifiedSpec, nonDumpable bool, ops fsverityIOOps) (bool, error) {
+	if ops.enable == nil {
+		if err := unix.Fchmod(int(rf.Fd()), 0o500); err != nil {
+			return false, fmt.Errorf("supply: chmod staged executable for %s: %w", spec.Name, err)
+		}
+		return false, nil
+	}
+	if nonDumpable {
+		// Temporarily allow owner write bit only while PR_GET_DUMPABLE == 0 so
+		// FS_IOC_ENABLE_VERITY can run; always restore 0500 right after.
+		if err := unix.Fchmod(int(rf.Fd()), 0o700); err != nil {
+			return false, fmt.Errorf("supply: prepare mode for fs-verity on %s: %w", spec.Name, err)
+		}
+	}
+	ioctlErr := ops.enable(rf.Fd())
+	if chmodErr := unix.Fchmod(int(rf.Fd()), 0o500); chmodErr != nil {
+		return false, fmt.Errorf("supply: restore mode 0500 on staged %s: %w", spec.Name, chmodErr)
+	}
+	if ioctlErr == nil || errors.Is(ioctlErr, unix.EEXIST) {
+		if spec.FSVerity != "" && ops.measure != nil {
+			measured, merr := ops.measure(rf.Fd())
+			if merr != nil {
+				return false, fmt.Errorf("supply: measure fs-verity on staged %s: %w", spec.Name, merr)
+			}
+			if !strings.EqualFold(measured, spec.FSVerity) {
+				return false, newDigestMismatchError(spec, fmt.Sprintf("staged fs-verity digest %s differs from expected %s", shortHex(measured), shortHex(spec.FSVerity)))
+			}
+		}
+		return true, nil
+	}
+	if errors.Is(ioctlErr, unix.ETXTBSY) {
+		return false, fmt.Errorf("supply: refusing staged executable for %s because another writer held the file during fs-verity enable. Try: inspect same-user processes on this host", spec.Name)
+	}
+	if isUnsupportedFSVerityErr(ioctlErr) {
+		return false, nil
+	}
+	return false, fmt.Errorf("supply: enable fs-verity on staged %s: %w", spec.Name, ioctlErr)
 }

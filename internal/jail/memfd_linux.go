@@ -5,7 +5,8 @@ package jail
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,15 +14,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
-const maxStagedExecBytes = 256 << 20 // 256 MiB ceiling for staged VMM / helper binaries
+const (
+	maxStagedExecBytes = 256 << 20 // 256 MiB ceiling for staged VMM / helper binaries
+	fsVerityVersion    = 1
+	fsVerityBlockSize  = 4096
+)
 
 var (
 	bwrapMemfdMu    sync.Mutex
@@ -88,8 +95,7 @@ func probeBwrapMemfdExec(ctx context.Context, bwrapPath string) bool {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return false
 	}
-	const allSeals = unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | unix.F_SEAL_WRITE | unix.F_SEAL_SEAL
-	if _, err := unix.FcntlInt(f.Fd(), unix.F_ADD_SEALS, allSeals); err != nil {
+	if _, err := unix.FcntlInt(f.Fd(), unix.F_ADD_SEALS, requiredMemfdSeals); err != nil {
 		return false
 	}
 
@@ -163,12 +169,57 @@ func isFileExecutable(f *os.File) bool {
 	return st.Mode&0o111 != 0
 }
 
+func processDumpable() (int, error) {
+	v, err := unix.PrctlRetInt(unix.PR_GET_DUMPABLE, 0, 0, 0, 0)
+	if err != nil {
+		return -1, fmt.Errorf("prctl PR_GET_DUMPABLE: %w", err)
+	}
+	return v, nil
+}
+
 func fdStatfsFlags(fd int) (int64, error) {
 	var st unix.Statfs_t
 	if err := unix.Fstatfs(fd, &st); err != nil {
 		return 0, fmt.Errorf("fstatfs: %w", err)
 	}
 	return st.Flags, nil
+}
+
+func enableFSVerityFD(fd uintptr) error {
+	arg := unix.FsverityEnableArg{
+		Version:        fsVerityVersion,
+		Hash_algorithm: unix.FS_VERITY_HASH_ALG_SHA256,
+		Block_size:     fsVerityBlockSize,
+	}
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, fd, uintptr(unix.FS_IOC_ENABLE_VERITY), uintptr(unsafe.Pointer(&arg))) //nolint:gosec // Linux FS_IOC_ENABLE_VERITY ioctl requires a pointer to unix.FsverityEnableArg
+	runtime.KeepAlive(&arg)
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+func hasFSVerityFD(fd uintptr) bool {
+	const hdrSize = 4
+	const digestBytes = 32
+	var buf [hdrSize + digestBytes]byte
+	binary.LittleEndian.PutUint16(buf[2:4], digestBytes)
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, fd, uintptr(unix.FS_IOC_MEASURE_VERITY), uintptr(unsafe.Pointer(&buf[0]))) //nolint:gosec // Linux FS_IOC_MEASURE_VERITY ioctl requires a pointer to struct fsverity_digest buffer
+	runtime.KeepAlive(&buf)
+	if errno != 0 {
+		return false
+	}
+	alg := binary.LittleEndian.Uint16(buf[0:2])
+	sz := binary.LittleEndian.Uint16(buf[2:4])
+	return alg == unix.FS_VERITY_HASH_ALG_SHA256 && sz == digestBytes
+}
+
+func isUnsupportedFSVerityErr(err error) bool {
+	return errors.Is(err, unix.EOPNOTSUPP) ||
+		errors.Is(err, unix.ENOTTY) ||
+		errors.Is(err, unix.EINVAL) ||
+		errors.Is(err, unix.ENOSYS) ||
+		errors.Is(err, unix.EROFS)
 }
 
 func defaultExecTempDirs() []string {
@@ -202,146 +253,38 @@ func defaultExecTempDirs() []string {
 	return out
 }
 
-func createUnlinkedWritableFile(dirfd int) (int, error) {
-	wfd, err := unix.Openat(dirfd, ".", unix.O_RDWR|unix.O_TMPFILE|unix.O_EXCL|unix.O_CLOEXEC, 0o600)
-	if err == nil {
-		return wfd, nil
-	}
-	if !errors.Is(err, unix.EOPNOTSUPP) && !errors.Is(err, unix.EISDIR) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EACCES) {
-		return -1, fmt.Errorf("openat tmpfile: %w", err)
-	}
-	return createUnlinkedNamedFile(dirfd)
-}
-
-func createUnlinkedNamedFile(dirfd int) (int, error) {
-	var rnd [12]byte
-	if _, rerr := rand.Read(rnd[:]); rerr != nil {
-		return -1, fmt.Errorf("random suffix: %w", rerr)
-	}
-	name := ".jail-exec-" + hex.EncodeToString(rnd[:])
-	wfd, err := unix.Openat(dirfd, name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+// createAnonymousFile creates an anonymous regular file inside dirfd using
+// O_TMPFILE|O_EXCL. No directory entry is ever created (nlink == 0) and
+// O_EXCL forbids linkat(2). Callers must additionally require kernel fs-verity
+// on the staged inode or a non-dumpable process (PR_GET_DUMPABLE == 0) from
+// before creation until exec.
+func createAnonymousFile(dirfd int, mode uint32) (int, error) {
+	wfd, err := unix.Openat(dirfd, ".", unix.O_RDWR|unix.O_TMPFILE|unix.O_EXCL|unix.O_CLOEXEC, mode)
 	if err != nil {
-		return -1, fmt.Errorf("openat staged file: %w", err)
-	}
-	if uerr := unix.Unlinkat(dirfd, name, 0); uerr != nil {
-		_ = unix.Close(wfd)
-		return -1, fmt.Errorf("unlink staged file: %w", uerr)
+		return -1, fmt.Errorf("openat O_TMPFILE|O_EXCL: %w", err)
 	}
 	return wfd, nil
 }
 
-// stageUnlinkedExecFromFD copies the verified bytes of src (via pread, leaving
-// src's file offset untouched) into an unlinked, mode-0500 read-only regular
-// file on the first writable non-noexec directory in dirs, with zero open write
-// descriptors so execve("/proc/self/fd/<n>") works under bwrap-userns-restrict
-// and vm.memfd_noexec.
-func stageUnlinkedExecFromFD(src *os.File, dirs []string, statfsFn func(int) (int64, error)) (*os.File, error) {
-	var srcSt unix.Stat_t
-	if err := unix.Fstat(int(src.Fd()), &srcSt); err != nil {
-		return nil, fmt.Errorf("jail: stat executable memfd: %w", err)
-	}
-	if srcSt.Mode&unix.S_IFMT != unix.S_IFREG || srcSt.Size <= 0 || srcSt.Size > maxStagedExecBytes {
-		return nil, fmt.Errorf("jail: executable memfd has unsupported type or size (%d bytes). Try: verify the runtime binary with host upgrade", srcSt.Size)
-	}
-	if statfsFn == nil {
-		statfsFn = fdStatfsFlags
-	}
-
-	var reasons []string
-	for _, dir := range dirs {
-		rf, reason, err := tryStageExecInDir(src, srcSt.Size, dir, statfsFn)
-		if err != nil {
-			return nil, err
-		}
-		if rf != nil {
-			return rf, nil
-		}
-		if reason != "" {
-			reasons = append(reasons, reason)
-		}
-	}
-
-	detail := "no candidate directories"
-	if len(reasons) > 0 {
-		detail = strings.Join(reasons, "; ")
-	}
-	return nil, fmt.Errorf("jail: cannot stage executable copy of memfd binary because memfd exec is blocked and no writable executable temporary directory is available (%s). Try: set TMPDIR to a writable directory not mounted noexec, or enable fs-verity on the runtime store", detail)
+func isOTmpfileUnsupported(err error) bool {
+	return errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EISDIR) || errors.Is(err, unix.EINVAL)
 }
 
-func tryStageExecInDir(src *os.File, size int64, dir string, statfsFn func(int) (int64, error)) (*os.File, string, error) {
-	dirfd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+func hashAndSizeFD(src *os.File) (int64, string, error) {
+	var srcSt unix.Stat_t
+	if err := unix.Fstat(int(src.Fd()), &srcSt); err != nil {
+		return 0, "", fmt.Errorf("jail: stat executable memfd: %w", err)
+	}
+	if srcSt.Mode&unix.S_IFMT != unix.S_IFREG || srcSt.Size <= 0 || srcSt.Size > maxStagedExecBytes {
+		return 0, "", fmt.Errorf("jail: executable memfd has unsupported type or size (%d bytes). Try: verify the runtime binary with host upgrade", srcSt.Size)
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.NewSectionReader(src, 0, srcSt.Size))
 	if err != nil {
-		return nil, fmt.Sprintf("%s: %v", dir, err), nil
+		return 0, "", fmt.Errorf("jail: hash executable memfd: %w", err)
 	}
-	flags, err := statfsFn(dirfd)
-	if err != nil {
-		_ = unix.Close(dirfd)
-		return nil, fmt.Sprintf("%s: statfs: %v", dir, err), nil
+	if n != srcSt.Size {
+		return 0, "", fmt.Errorf("jail: short read hashing executable memfd (%d of %d bytes)", n, srcSt.Size)
 	}
-	if flags&unix.ST_NOEXEC != 0 {
-		_ = unix.Close(dirfd)
-		return nil, dir + ": mounted noexec", nil
-	}
-
-	wfd, err := createUnlinkedWritableFile(dirfd)
-	_ = unix.Close(dirfd)
-	if err != nil {
-		return nil, fmt.Sprintf("%s: %v", dir, err), nil
-	}
-
-	wf := os.NewFile(uintptr(wfd), "jail-exec-write")
-	closeWF := func() {
-		if wf != nil {
-			_ = wf.Close()
-			wf = nil
-		}
-	}
-	defer closeWF()
-
-	wflags, err := statfsFn(int(wf.Fd()))
-	if err != nil {
-		return nil, fmt.Sprintf("%s: statfs file: %v", dir, err), nil
-	}
-	if wflags&unix.ST_NOEXEC != 0 {
-		return nil, dir + ": mounted noexec", nil
-	}
-
-	// SectionReader uses pread(2), preserving src's current seek offset.
-	n, err := io.Copy(wf, io.NewSectionReader(src, 0, size))
-	if err != nil {
-		if errors.Is(err, unix.ENOSPC) || errors.Is(err, unix.EDQUOT) || errors.Is(err, unix.EFBIG) {
-			return nil, fmt.Sprintf("%s: %v", dir, err), nil
-		}
-		return nil, "", fmt.Errorf("jail: copy executable memfd into staged file: %w", err)
-	}
-	if n != size {
-		return nil, "", fmt.Errorf("jail: short copy staging executable memfd (%d of %d bytes)", n, size)
-	}
-	if err := unix.Fchmod(int(wf.Fd()), 0o500); err != nil {
-		return nil, fmt.Sprintf("%s: chmod: %v", dir, err), nil
-	}
-	var wst unix.Stat_t
-	if err := unix.Fstat(int(wf.Fd()), &wst); err != nil {
-		return nil, fmt.Sprintf("%s: fstat write fd: %v", dir, err), nil
-	}
-	if wst.Nlink != 0 || wst.Mode&unix.S_IFMT != unix.S_IFREG || wst.Mode&0o777 != 0o500 || wst.Size != size {
-		return nil, "", fmt.Errorf("jail: staged executable failed metadata check (nlink=%d mode=0%o size=%d)", wst.Nlink, wst.Mode, wst.Size)
-	}
-
-	rfd, err := unix.Open(fmt.Sprintf("/proc/self/fd/%d", wf.Fd()), unix.O_RDONLY|unix.O_CLOEXEC, 0)
-	closeWF()
-	if err != nil {
-		return nil, fmt.Sprintf("%s: reopen read-only: %v", dir, err), nil
-	}
-	rf := os.NewFile(uintptr(rfd), "jail-exec-staged")
-	var rst unix.Stat_t
-	if err := unix.Fstat(int(rf.Fd()), &rst); err != nil {
-		_ = rf.Close()
-		return nil, "", fmt.Errorf("jail: fstat read-only staged executable: %w", err)
-	}
-	if rst.Dev != wst.Dev || rst.Ino != wst.Ino || rst.Nlink != 0 || rst.Mode&unix.S_IFMT != unix.S_IFREG || rst.Mode&0o777 != 0o500 || rst.Size != size {
-		_ = rf.Close()
-		return nil, "", errors.New("jail: reopened staged executable changed identity or mode")
-	}
-	return rf, "", nil
+	return srcSt.Size, hex.EncodeToString(h.Sum(nil)), nil
 }

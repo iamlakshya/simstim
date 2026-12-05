@@ -180,6 +180,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		Tools:          cfg.Tools,
 		Image:          cfg.Image,
 		AgentsDiskPath: cfg.AgentsDiskPath,
+		DisableJail:    s.opts.DisableJail,
 		OpenVerified:   openVerifiedFile,
 		OpenReadOnly:   openReadOnlyFile,
 	})

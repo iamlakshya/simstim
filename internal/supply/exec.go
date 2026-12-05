@@ -21,23 +21,25 @@ const (
 	// VerifySealedMemfd means the descriptor points to an immutable sealed
 	// memfd copy whose SHA-256 was verified after sealing.
 	VerifySealedMemfd VerifyMode = "memfd"
-	// VerifyUnlinkedFile means the descriptor points to an unlinked,
-	// read-only executable regular file (mode 0500, nlink 0, no open write
-	// descriptors) whose SHA-256 was verified after unlinking and closing
-	// the write descriptor. Used when executable memfd creation is blocked
-	// (for example vm.memfd_noexec=2).
+	// VerifyUnlinkedFile means the descriptor points to an anonymous
+	// O_TMPFILE|O_EXCL read-only executable regular file (nlink 0, mode 0500,
+	// no open write descriptors) protected by kernel fs-verity or a
+	// non-dumpable holder (PR_GET_DUMPABLE == 0) whose SHA-256 was verified
+	// after closing the write descriptor. Used when executable memfd creation
+	// is blocked (for example vm.memfd_noexec=2) and AllowNonExecMemfd is false.
 	VerifyUnlinkedFile VerifyMode = "unlinked"
 )
 
 // VerifiedSpec names the expected digests and byte size of one runtime file
 // opened from the host store (isolation spec 20.5).
 type VerifiedSpec struct {
-	Name     string // human-readable label, e.g. "VMM" or "guest kernel"
-	HostName string // optional saved host name for the digest_mismatch error
-	SHA256   string // 64-character lowercase hex SHA-256 (required)
-	FSVerity string // optional 64-character lowercase hex fs-verity digest
-	Size     int64  // exact expected byte size (> 0)
-	NoExec   bool   // true when the file is read-only data (such as a guest kernel), never executed
+	Name              string // human-readable label, e.g. "VMM" or "guest kernel"
+	HostName          string // optional saved host name for the digest_mismatch error
+	SHA256            string // 64-character lowercase hex SHA-256 (required)
+	FSVerity          string // optional 64-character lowercase hex fs-verity digest
+	Size              int64  // exact expected byte size (> 0)
+	NoExec            bool   // true when the file is read-only data (such as a guest kernel), never executed
+	AllowNonExecMemfd bool   // true when the caller launches via internal/jail so a sealed MFD_NOEXEC_SEAL memfd can be carried across bwrap and staged inside non-dumpable jail-exec
 }
 
 // VerifiedFile is an open, read-only, immutable file descriptor verified

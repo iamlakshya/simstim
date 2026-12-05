@@ -5,11 +5,14 @@ package supply
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -439,9 +442,10 @@ func TestOpenVerifiedMemfdFlagsAndKernelFallbacks(t *testing.T) {
 		}
 	})
 
-	t.Run("non-executable memfd returned for executable spec falls back to unlinked file", func(t *testing.T) {
+	t.Run("non-executable memfd returned for executable spec falls back to unlinked file when non-dumpable", func(t *testing.T) {
 		execDir := t.TempDir()
 		ops := defaultVerifiedCopyOps()
+		ops.getDumpable = func() (int, error) { return 0, nil }
 		ops.memfdCreate = func(name string, flags int) (int, error) {
 			// Simulate a kernel that strips execute bits (for example vm.memfd_noexec=1).
 			return unix.MemfdCreate(name, unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING|unix.MFD_NOEXEC_SEAL)
@@ -503,6 +507,7 @@ func TestOpenVerifiedUnlinkedExecutableFallbackAndTamperResistance(t *testing.T)
 		}
 		var skippedNoExec bool
 		ops := defaultVerifiedCopyOps()
+		ops.getDumpable = func() (int, error) { return 0, nil }
 		ops.memfdCreate = func(string, int) (int, error) { return -1, unix.EACCES }
 		ops.fallbackDirs = func(string) []string { return []string{noexecDir, execDir} }
 		ops.fstatfsFlags = func(fd int) (int64, error) {
@@ -583,6 +588,7 @@ func TestOpenVerifiedUnlinkedExecutableFallbackAndTamperResistance(t *testing.T)
 			t.Fatal(err)
 		}
 		ops := defaultVerifiedCopyOps()
+		ops.getDumpable = func() (int, error) { return 0, nil }
 		ops.memfdCreate = func(string, int) (int, error) { return -1, unix.EACCES }
 		ops.fallbackDirs = func(string) []string { return []string{t.TempDir()} }
 		vf, err := openVerifiedWithCopyOps(badPath, spec, noVerity, ops)
@@ -615,29 +621,204 @@ func TestOpenVerifiedUnlinkedExecutableFallbackAndTamperResistance(t *testing.T)
 			t.Fatalf("err = %q, want noexec explanation and Try: hint", msg)
 		}
 	})
+}
 
-	t.Run("named create and immediate unlink fallback leaves no directory entry", func(t *testing.T) {
-		d := t.TempDir()
-		dirfd, err := unix.Open(d, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+func watchDirInotify(t *testing.T, dir string, mask uint32) func() bool {
+	t.Helper()
+	ifd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatalf("inotify_init1: %v", err)
+	}
+	t.Cleanup(func() { _ = unix.Close(ifd) })
+	if _, err := unix.InotifyAddWatch(ifd, dir, mask); err != nil {
+		t.Fatalf("inotify_add_watch(%s): %v", dir, err)
+	}
+	return func() bool {
+		var buf [4096]byte
+		n, rerr := unix.Read(ifd, buf[:])
+		return rerr == nil && n > 0
+	}
+}
+
+func TestOpenVerifiedRefusesWithoutOTmpfileAndBlocksSameUIDWriter(t *testing.T) {
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "main.go")
+	binPath := filepath.Join(dir, "good-vmm")
+	if err := os.WriteFile(srcPath, []byte("package main\nimport \"fmt\"\nfunc main() { fmt.Print(\"GOOD_VMM_ONLY\") }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	buildCmd := exec.Command("go", "build", "-o", binPath, srcPath)
+	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("build good ELF: %v\n%s", err, out)
+	}
+	payload, err := os.ReadFile(binPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storePath := filepath.Join(dir, "store-vmm")
+	if err := os.WriteFile(storePath, payload, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := VerifiedSpec{
+		Name:     "VMM",
+		HostName: "my-vps",
+		SHA256:   testSHA(payload),
+		Size:     int64(len(payload)),
+	}
+	noVerity := fsverityIOOps{measure: func(uintptr) (string, error) { return "", ErrNoFSVerity }}
+
+	t.Run("O_TMPFILE unsupported fails closed without creating a named file for a same-UID watcher", func(t *testing.T) {
+		stagingDir := t.TempDir()
+		sawInotify := watchDirInotify(t, stagingDir, unix.IN_CREATE|unix.IN_MOVED_TO)
+
+		// Simulate a same-UID attacker polling stagingDir ready to open any
+		// briefly exposed named file O_RDWR and retain a writer across unlink.
+		stop := make(chan struct{})
+		var (
+			wg           sync.WaitGroup
+			grabbedWrite atomic.Bool
+		)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				entries, rerr := os.ReadDir(stagingDir)
+				if rerr != nil {
+					continue
+				}
+				for _, e := range entries {
+					if f, oerr := os.OpenFile(filepath.Join(stagingDir, e.Name()), os.O_RDWR, 0); oerr == nil {
+						grabbedWrite.Store(true)
+						_ = f.Close()
+						return
+					}
+				}
+			}
+		}()
+
+		ops := defaultVerifiedCopyOps()
+		ops.memfdCreate = func(string, int) (int, error) { return -1, unix.EACCES }
+		ops.fallbackDirs = func(string) []string { return []string{stagingDir} }
+		ops.openTmpfile = func(int, uint32) (int, error) { return -1, unix.EOPNOTSUPP }
+
+		vf, err := openVerifiedWithCopyOps(storePath, spec, noVerity, ops)
+		close(stop)
+		wg.Wait()
+		if vf != nil {
+			_ = vf.Close()
+		}
+		if err == nil {
+			t.Fatal("openVerifiedWithCopyOps succeeded without O_TMPFILE; must fail closed instead of creating a named file")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "O_TMPFILE") || !strings.Contains(msg, "Try:") {
+			t.Fatalf("err = %q, want O_TMPFILE explanation and Try: hint", msg)
+		}
+		if grabbedWrite.Load() {
+			t.Fatal("same-UID attacker opened a writable named file in stagingDir")
+		}
+		if sawInotify() {
+			t.Fatal("stagingDir saw IN_CREATE/IN_MOVED_TO event; named fallback must never create a directory entry")
+		}
+		entries, err := os.ReadDir(stagingDir)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("stagingDir entries = %v (err=%v), want empty", entries, err)
+		}
+	})
+
+	t.Run("skips O_TMPFILE-unsupported dir and uses next O_TMPFILE dir with zero names and O_EXCL", func(t *testing.T) {
+		unsupportedDir := t.TempDir()
+		supportedDir := t.TempDir()
+		sawUnsupported := watchDirInotify(t, unsupportedDir, unix.IN_CREATE|unix.IN_MOVED_TO)
+		sawSupported := watchDirInotify(t, supportedDir, unix.IN_CREATE|unix.IN_MOVED_TO)
+
+		var unsupportedSt unix.Stat_t
+		if err := unix.Stat(unsupportedDir, &unsupportedSt); err != nil {
+			t.Fatal(err)
+		}
+		ops := defaultVerifiedCopyOps()
+		ops.getDumpable = func() (int, error) { return 0, nil }
+		ops.memfdCreate = func(string, int) (int, error) { return -1, unix.EACCES }
+		ops.fallbackDirs = func(string) []string { return []string{unsupportedDir, supportedDir} }
+		ops.openTmpfile = func(dirfd int, mode uint32) (int, error) {
+			var st unix.Stat_t
+			if ferr := unix.Fstat(dirfd, &st); ferr == nil && st.Dev == unsupportedSt.Dev && st.Ino == unsupportedSt.Ino {
+				return -1, unix.EOPNOTSUPP
+			}
+			return createAnonymousExecFile(dirfd, mode)
+		}
+
+		vf, err := openVerifiedWithCopyOps(storePath, spec, noVerity, ops)
+		if err != nil {
+			t.Fatalf("openVerifiedWithCopyOps: %v", err)
+		}
+		defer vf.Close()
+		if vf.Mode != VerifyUnlinkedFile {
+			t.Fatalf("Mode = %q, want %q", vf.Mode, VerifyUnlinkedFile)
+		}
+		if sawUnsupported() || sawSupported() {
+			t.Fatal("unexpected IN_CREATE/IN_MOVED_TO event on O_TMPFILE staging directory")
+		}
+
+		// Opening the returned descriptor for writing via /proc/self/fd must fail with EACCES.
+		procPath := fmt.Sprintf("/proc/self/fd/%d", vf.File.Fd())
+		if badFD, oerr := unix.Open(procPath, unix.O_RDWR|unix.O_CLOEXEC, 0); oerr == nil {
+			_ = unix.Close(badFD)
+			t.Fatal("open(/proc/self/fd/<rfd>, O_RDWR) succeeded; mode 0500 must refuse writers")
+		} else if !errors.Is(oerr, unix.EACCES) {
+			t.Fatalf("open(/proc/self/fd/<rfd>, O_RDWR) err = %v, want EACCES", oerr)
+		}
+
+		// O_EXCL must refuse linking the anonymous inode into a directory.
+		if lerr := unix.Linkat(unix.AT_FDCWD, procPath, unix.AT_FDCWD, filepath.Join(supportedDir, "escaped"), unix.AT_SYMLINK_FOLLOW); lerr == nil {
+			t.Fatal("linkat succeeded on O_TMPFILE|O_EXCL descriptor")
+		}
+
+		run := exec.Command("/proc/self/fd/3")
+		run.ExtraFiles = []*os.File{vf.File}
+		out, err := run.CombinedOutput()
+		if err != nil {
+			t.Fatalf("exec /proc/self/fd/3 failed: %v\n%s", err, out)
+		}
+		if string(out) != "GOOD_VMM_ONLY" {
+			t.Fatalf("exec output = %q, want GOOD_VMM_ONLY", string(out))
+		}
+	})
+
+	t.Run("mode-0500 O_TMPFILE|O_EXCL blocks external O_RDWR even while creator write fd is open", func(t *testing.T) {
+		stagingDir := t.TempDir()
+		dirfd, err := unix.Open(stagingDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		wfd, err := createUnlinkedNamedFile(dirfd)
+		wfd, err := createAnonymousExecFile(dirfd, 0o500)
 		_ = unix.Close(dirfd)
 		if err != nil {
-			t.Fatalf("createUnlinkedNamedFile: %v", err)
+			t.Fatalf("createAnonymousExecFile: %v", err)
 		}
 		defer unix.Close(wfd)
-		var st unix.Stat_t
-		if err := unix.Fstat(wfd, &st); err != nil {
-			t.Fatal(err)
+
+		if _, err := unix.Write(wfd, []byte("verified-bytes")); err != nil {
+			t.Fatalf("creator write to mode-0500 O_TMPFILE failed: %v", err)
 		}
-		if st.Nlink != 0 || st.Mode&0o777 != 0o600 {
-			t.Fatalf("nlink=%d mode=0%o, want nlink=0 mode=0600", st.Nlink, st.Mode&0o777)
+		procPath := fmt.Sprintf("/proc/self/fd/%d", wfd)
+		for _, flags := range []int{unix.O_RDWR | unix.O_CLOEXEC, unix.O_WRONLY | unix.O_CLOEXEC} {
+			if badFD, oerr := unix.Open(procPath, flags, 0); oerr == nil {
+				_ = unix.Close(badFD)
+				t.Fatalf("external open(%s, 0x%x) succeeded while write fd open; want EACCES", procPath, flags)
+			} else if !errors.Is(oerr, unix.EACCES) {
+				t.Fatalf("external open(%s, 0x%x) = %v, want EACCES", procPath, flags, oerr)
+			}
 		}
-		entries, err := os.ReadDir(d)
-		if err != nil || len(entries) != 0 {
-			t.Fatalf("dir entries = %v (err=%v), want empty", entries, err)
+		if lerr := unix.Linkat(unix.AT_FDCWD, procPath, unix.AT_FDCWD, filepath.Join(stagingDir, "escaped"), unix.AT_SYMLINK_FOLLOW); lerr == nil {
+			t.Fatal("linkat succeeded on live O_TMPFILE|O_EXCL write descriptor")
 		}
 	})
 }

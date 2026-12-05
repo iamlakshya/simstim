@@ -193,7 +193,7 @@ func prepareSlotBwrapWithSeccomp(spec jail.Spec) ([]string, *os.File, error) {
 	if serr != nil || len(bpfBytes) == 0 {
 		return nil, nil, fmt.Errorf("build vmm seccomp filter: %w", serr)
 	}
-	memf, merr := memfdCreate("launch-seccomp", bpfBytes)
+	memf, merr := jail.MemFile("launch-seccomp", bpfBytes)
 	if merr != nil {
 		return nil, nil, fmt.Errorf("create seccomp memfd: %w", merr)
 	}
@@ -249,26 +249,6 @@ func spawnBwrapInCgroup(
 	pid := cmd.Process.Pid
 	_ = cmd.Process.Release()
 	return pid, nil
-}
-
-func memfdCreate(name string, data []byte) (*os.File, error) {
-	fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC|unix.MFD_NOEXEC_SEAL)
-	if errors.Is(err, unix.EINVAL) {
-		fd, err = unix.MemfdCreate(name, unix.MFD_CLOEXEC)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("memfd_create %s: %w", name, err)
-	}
-	f := os.NewFile(uintptr(fd), name)
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("write memfd %s: %w", name, err)
-	}
-	if _, err := f.Seek(0, 0); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("seek memfd %s: %w", name, err)
-	}
-	return f, nil
 }
 
 func (osRuntimeOps) ChownFile(f *os.File, uid, gid int) error {

@@ -169,7 +169,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		_ = os.Remove(sock)
 	}
 
-	prep, err := prepareVerifiedLaunch(cfg)
+	prep, err := prepareVerifiedLaunchWith(cfg, s.opts.DisableJail)
 	if err != nil {
 		return nil, err
 	}

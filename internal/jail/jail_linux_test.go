@@ -28,8 +28,9 @@ import (
 )
 
 const (
-	testProbeSubcmd   = "jail-test-probe"
-	testCapDropSubcmd = "jail-test-capdrop"
+	testProbeSubcmd     = "jail-test-probe"
+	testCapDropSubcmd   = "jail-test-capdrop"
+	testStageHoldSubcmd = "jail-test-stage-hold"
 )
 
 func TestMain(m *testing.M) {
@@ -46,6 +47,9 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		case testCapDropSubcmd:
 			runTestCapDrop()
+			os.Exit(0)
+		case testStageHoldSubcmd:
+			runTestStageHold(os.Args[2:])
 			os.Exit(0)
 		}
 	}
@@ -1116,12 +1120,13 @@ func TestJailProcSelfFDMemfdAndRenamedDisk(t *testing.T) {
 			}
 
 			argv := []string{"/proc/self/fd/3"}
-			if tc.rules && (tc.denyBwrapMemfd || tc.noExecMemfd) {
-				// extraFiles: [3:bin, 4:kern, 5:disk, 6:seccomp, 7:stagedExec, 8:cfg]
-				// jail-exec marks fd 7 close-on-exec before execve so it does not leak.
-				argv = append(argv, "--assert-closed", "/proc/self/fd/7")
-			} else if !tc.wantNS && tc.noExecMemfd {
-				// extraFiles: [3:bin, 4:kern, 5:disk, 6:stagedExec, 7:cfg]
+			if tc.wantNS && (tc.rules || tc.denyBwrapMemfd || tc.noExecMemfd) {
+				// extraFiles: [3:bin, 4:kern, 5:disk, 6:seccomp, 7:cfg]
+				// bwrap closes fd 6, jail-exec closes fd 7 and stages any
+				// O_TMPFILE internally with O_CLOEXEC so nothing leaks past fd 5.
+				argv = append(argv, "--assert-closed", "/proc/self/fd/6", "--assert-closed", "/proc/self/fd/7")
+			} else if !tc.wantNS {
+				// extraFiles: [3:bin, 4:kern, 5:disk, 6:cfg]
 				argv = append(argv, "--assert-closed", "/proc/self/fd/6")
 			}
 			argv = append(argv, "/proc/self/fd/4", "/proc/self/fd/5")
@@ -1139,6 +1144,13 @@ func TestJailProcSelfFDMemfdAndRenamedDisk(t *testing.T) {
 			cmd, err := commandWithDeps(ctx, spec, d)
 			if err != nil {
 				t.Fatalf("commandWithDeps: %v", err)
+			}
+			// Verify no mutable O_TMPFILE is ever handed to bwrap or the caller's
+			// ExtraFiles: every internal file beyond spec.Files must be a sealed memfd.
+			for i, ef := range cmd.ExtraFiles[len(spec.Files):] {
+				if err := verifySealedMemfd(ef); err != nil {
+					t.Fatalf("ExtraFiles[%d] is not a sealed memfd: %v", len(spec.Files)+i, err)
+				}
 			}
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout = &stdout
@@ -1166,13 +1178,13 @@ func TestJailMemfdFallbackRefusesAllNoExecDirsWithTryHint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
 	}
-	binFD := makeTestSealedMemfd(t, "test-bin", []byte("#!/bin/sh\nexit 0\n"), false)
+	binFD := makeTestSealedMemfd(t, "test-bin", []byte("#!/bin/sh\nexit 0\n"), true)
 	defer binFD.Close()
 
 	d := defaultDeps()
 	d.selfExe = func() (string, error) { return selfExe, nil }
-	d.userns = func(context.Context, string) bool { return true }
-	d.bwrapMemfdExec = func(context.Context, string) bool { return false }
+	d.userns = func(context.Context, string) bool { return false }
+	d.landlockABI = func() int { return MinNoUserNSLandlockABI }
 	d.execTempDirs = func() []string { return []string{t.TempDir()} }
 	d.fstatfsFlags = func(int) (int64, error) { return unix.ST_NOEXEC, nil }
 
@@ -1181,7 +1193,6 @@ func TestJailMemfdFallbackRefusesAllNoExecDirsWithTryHint(t *testing.T) {
 		Net:        NetNone,
 		Seccomp:    ProfileVMM,
 		Files:      []*os.File{binFD},
-		BwrapPath:  "/usr/bin/bwrap",
 		ExecHelper: selfExe,
 	}, d)
 	if cmd != nil {
@@ -1192,6 +1203,34 @@ func TestJailMemfdFallbackRefusesAllNoExecDirsWithTryHint(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "noexec") || !strings.Contains(err.Error(), "Try:") {
 		t.Fatalf("err = %q, want noexec message and Try: hint", err.Error())
+	}
+
+	// Direct staging helper must also reject ST_NOEXEC directories with Try:.
+	ops := defaultStageExecOps()
+	ops.getDumpable = func() (int, error) { return 0, nil }
+	ops.statfsFlags = func(int) (int64, error) { return unix.ST_NOEXEC, nil }
+	if rf, serr := stageUnlinkedExecFromFD(binFD, []string{t.TempDir()}, 0, nil, ops); serr == nil {
+		_ = rf.Close()
+		t.Fatal("stageUnlinkedExecFromFD succeeded on ST_NOEXEC dir")
+	} else if !strings.Contains(serr.Error(), "noexec") || !strings.Contains(serr.Error(), "Try:") {
+		t.Fatalf("stageUnlinkedExecFromFD err = %q, want noexec + Try:", serr.Error())
+	}
+}
+
+func watchJailDirInotify(t *testing.T, dir string, mask uint32) func() bool {
+	t.Helper()
+	ifd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatalf("inotify_init1: %v", err)
+	}
+	t.Cleanup(func() { _ = unix.Close(ifd) })
+	if _, err := unix.InotifyAddWatch(ifd, dir, mask); err != nil {
+		t.Fatalf("inotify_add_watch(%s): %v", dir, err)
+	}
+	return func() bool {
+		var buf [4096]byte
+		n, rerr := unix.Read(ifd, buf[:])
+		return rerr == nil && n > 0
 	}
 }
 
@@ -1204,11 +1243,19 @@ func TestStageUnlinkedExecPreservesSourceOffsetAndClosesWriteFD(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	staged, err := stageUnlinkedExecFromFD(src, []string{dir}, fdStatfsFlags)
+	sawInotify := watchJailDirInotify(t, dir, unix.IN_CREATE|unix.IN_MOVED_TO)
+	ops := defaultStageExecOps()
+	ops.getDumpable = func() (int, error) { return 0, nil }
+	ops.enableVerity = func(uintptr) error { return unix.EOPNOTSUPP }
+	staged, err := stageUnlinkedExecFromFD(src, []string{dir}, 0, nil, ops)
 	if err != nil {
 		t.Fatalf("stageUnlinkedExecFromFD: %v", err)
 	}
 	defer staged.Close()
+
+	if sawInotify() {
+		t.Fatal("staging directory saw IN_CREATE/IN_MOVED_TO event; O_TMPFILE|O_EXCL must create no name")
+	}
 
 	// Source offset must remain untouched (SectionReader uses pread).
 	pos, err := src.Seek(0, io.SeekCurrent)
@@ -1228,29 +1275,66 @@ func TestStageUnlinkedExecPreservesSourceOffsetAndClosesWriteFD(t *testing.T) {
 		t.Fatalf("staged bytes = %q (err=%v), want %q", got, err, payload)
 	}
 
-	// Also verify the named-create + immediate-unlink fallback path leaves no
-	// directory entries behind and starts with nlink == 0.
-	dirfd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
+	// Verify O_TMPFILE|O_EXCL blocks both external O_RDWR opens and linkat.
+	procPath := fmt.Sprintf("/proc/self/fd/%d", staged.Fd())
+	if badFD, oerr := unix.Open(procPath, unix.O_RDWR|unix.O_CLOEXEC, 0); oerr == nil {
+		_ = unix.Close(badFD)
+		t.Fatal("open(/proc/self/fd/<staged>, O_RDWR) succeeded; want EACCES")
+	} else if !errors.Is(oerr, unix.EACCES) {
+		t.Fatalf("open(/proc/self/fd/<staged>, O_RDWR) = %v, want EACCES", oerr)
 	}
-	wfd, err := createUnlinkedNamedFile(dirfd)
-	_ = unix.Close(dirfd)
-	if err != nil {
-		t.Fatalf("createUnlinkedNamedFile: %v", err)
-	}
-	defer unix.Close(wfd)
-	var wst unix.Stat_t
-	if err := unix.Fstat(wfd, &wst); err != nil {
-		t.Fatal(err)
-	}
-	if wst.Nlink != 0 || wst.Mode&0o777 != 0o600 {
-		t.Fatalf("createUnlinkedNamedFile nlink=%d mode=0%o, want nlink=0 mode=0600", wst.Nlink, wst.Mode&0o777)
+	if lerr := unix.Linkat(unix.AT_FDCWD, procPath, unix.AT_FDCWD, filepath.Join(dir, "escaped"), unix.AT_SYMLINK_FOLLOW); lerr == nil {
+		t.Fatal("linkat succeeded on O_TMPFILE|O_EXCL staged executable")
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("dir entries = %v (err=%v), want empty", entries, err)
 	}
+}
+
+func TestJailMemfdFallbackRefusesWithoutOTmpfileAndBlocksSameUIDWriter(t *testing.T) {
+	binFD := makeTestSealedMemfd(t, "test-bin", []byte("#!/bin/sh\nexit 0\n"), false)
+	defer binFD.Close()
+
+	t.Run("stageUnlinkedExecFromFD fails closed when O_TMPFILE is unsupported", func(t *testing.T) {
+		stagingDir := t.TempDir()
+		sawInotify := watchJailDirInotify(t, stagingDir, unix.IN_CREATE|unix.IN_MOVED_TO)
+
+		ops := defaultStageExecOps()
+		ops.getDumpable = func() (int, error) { return 0, nil }
+		ops.openTmpfile = func(int, uint32) (int, error) { return -1, unix.EOPNOTSUPP }
+
+		rf, err := stageUnlinkedExecFromFD(binFD, []string{stagingDir}, 0, nil, ops)
+		if rf != nil {
+			_ = rf.Close()
+		}
+		if err == nil {
+			t.Fatal("stageUnlinkedExecFromFD succeeded without O_TMPFILE; must fail closed")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "O_TMPFILE") || !strings.Contains(msg, "Try:") {
+			t.Fatalf("err = %q, want O_TMPFILE message and Try: hint", msg)
+		}
+		if sawInotify() {
+			t.Fatal("stagingDir saw IN_CREATE/IN_MOVED_TO event; named fallback must not exist")
+		}
+		entries, err := os.ReadDir(stagingDir)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("stagingDir entries = %v (err=%v), want empty", entries, err)
+		}
+	})
+
+	t.Run("MemFile fails closed when memfd_create is unavailable without creating any disk file", func(t *testing.T) {
+		f, err := memFileWith("jail-config", []byte(`{"ok":true}`), func(string, int) (int, error) {
+			return -1, unix.ENOSYS
+		}, nil)
+		if f != nil {
+			_ = f.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "sealed memfd") || !strings.Contains(err.Error(), "Try:") {
+			t.Fatalf("memFileWith(ENOSYS) err = %v, want sealed memfd error + Try:", err)
+		}
+	})
 }
 
 func TestMemFileUsesNoExecSealWhenSupported(t *testing.T) {
@@ -1263,6 +1347,10 @@ func TestMemFileUsesNoExecSealWhenSupported(t *testing.T) {
 	got, err := io.ReadAll(f)
 	if err != nil || string(got) != "abc" {
 		t.Fatalf("MemFile read = %q (err=%v), want abc", got, err)
+	}
+	// MemFile seals its memfd against further writes.
+	if _, werr := f.Write([]byte("X")); !errors.Is(werr, unix.EPERM) {
+		t.Fatalf("write to sealed MemFile = %v, want EPERM", werr)
 	}
 	// If the kernel supports MFD_NOEXEC_SEAL, MemFile must clear execute bits.
 	if probeFD, perr := unix.MemfdCreate("probe-noexec", unix.MFD_CLOEXEC|unix.MFD_NOEXEC_SEAL); perr == nil {

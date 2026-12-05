@@ -139,29 +139,29 @@ func commandBwrap(ctx context.Context, s Spec, bwrapPath string, d deps) (*exec.
 	}
 
 	targetPath := resolveTargetPath(s.Argv[0], d.fs)
-	stagedFile, err := maybeStageMemfdExec(ctx, targetPath, s.Files, bwrapPath, true, d)
+	stagePlan, err := planMemfdExecStaging(ctx, targetPath, s.Files, bwrapPath, true, d)
 	if err != nil {
 		closeOwnedExtras(extraFiles[len(s.Files):])
 		return nil, err
 	}
-	stagedExecFD := false
-	if stagedFile != nil {
-		stagedNum := 3 + len(extraFiles)
-		extraFiles = append(extraFiles, stagedFile)
-		targetPath = "/proc/self/fd/" + strconv.Itoa(stagedNum)
-		stagedExecFD = true
-	}
 
 	launchSpec := s
-	if len(s.Rules) > 0 {
+	if len(s.Rules) > 0 || stagePlan.stage {
 		helperExe, herr := resolveExecHelper(s.ExecHelper, d)
 		if herr != nil {
 			closeOwnedExtras(extraFiles[len(s.Files):])
 			return nil, herr
 		}
+		var stageDirs []string
+		if stagePlan.stage {
+			// Inside bwrap, /tmp is always a fresh private --tmpfs mount.
+			// Carrying the kernel-immutable sealed memfd across bwrap and
+			// staging only inside non-dumpable jail-exec prevents any dumpable
+			// process (supervisor or bwrap) from ever holding a mutable copy.
+			stageDirs = []string{"/tmp"}
+		}
 		cfgFile, cerr := stageExecConfig(execConfig{
 			TargetPath:         targetPath,
-			CloseTargetFD:      stagedExecFD,
 			Argv:               slices.Clone(s.Argv),
 			Env:                buildEnvList(s.Env),
 			Net:                s.Net,
@@ -169,8 +169,13 @@ func commandBwrap(ctx context.Context, s Spec, bwrapPath string, d deps) (*exec.
 			Rules:              slices.Clone(s.Rules),
 			Profile:            s.Seccomp,
 			InMountNS:          true,
+			SkipLandlock:       len(s.Rules) == 0,
 			SkipSeccomp:        true,
 			InheritedFileCount: len(s.Files),
+			StageMemfdExec:     stagePlan.stage,
+			TargetSHA256:       stagePlan.sha256Hex,
+			TargetSize:         stagePlan.size,
+			StageDirs:          stageDirs,
 		})
 		if cerr != nil {
 			closeOwnedExtras(extraFiles[len(s.Files):])
@@ -185,9 +190,6 @@ func commandBwrap(ctx context.Context, s Spec, bwrapPath string, d deps) (*exec.
 			launchSpec.Binds = append(slices.Clone(s.Binds), Bind{Src: targetPath, Dest: targetPath, Mode: BindRO})
 		}
 		launchSpec.Argv = []string{helperExe, ExecSubcommand, "--config-fd", strconv.Itoa(cfgFD)}
-	} else if stagedExecFD {
-		launchSpec.Argv = slices.Clone(s.Argv)
-		launchSpec.Argv[0] = targetPath
 	}
 
 	args, err := buildBwrapArgsWithFS(launchSpec, secFD, disableUserNS, d.fs)
@@ -224,22 +226,21 @@ func commandNoUserNS(ctx context.Context, s Spec, d deps) (*exec.Cmd, error) {
 	extraFiles := make([]*os.File, 0, len(s.Files)+2)
 	extraFiles = append(extraFiles, s.Files...)
 
-	stagedFile, err := maybeStageMemfdExec(ctx, targetPath, s.Files, "", false, d)
+	stagePlan, err := planMemfdExecStaging(ctx, targetPath, s.Files, "", false, d)
 	if err != nil {
 		return nil, err
 	}
-	stagedExecFD := false
-	if stagedFile != nil {
-		stagedNum := 3 + len(extraFiles)
-		extraFiles = append(extraFiles, stagedFile)
-		targetPath = "/proc/self/fd/" + strconv.Itoa(stagedNum)
-		stagedExecFD = true
+	var stageDirs []string
+	if stagePlan.stage {
+		stageDirs = d.execDirs()
+		if err := checkExecutableStageDirs(stageDirs, d.statfsFlags()); err != nil {
+			return nil, err
+		}
 	}
 
 	env := buildEnvList(s.Env)
 	cfgFile, err := stageExecConfig(execConfig{
 		TargetPath:         targetPath,
-		CloseTargetFD:      stagedExecFD,
 		Argv:               slices.Clone(s.Argv),
 		Env:                env,
 		Net:                s.Net,
@@ -249,6 +250,10 @@ func commandNoUserNS(ctx context.Context, s Spec, d deps) (*exec.Cmd, error) {
 		InMountNS:          false,
 		SkipSeccomp:        false,
 		InheritedFileCount: len(s.Files),
+		StageMemfdExec:     stagePlan.stage,
+		TargetSHA256:       stagePlan.sha256Hex,
+		TargetSize:         stagePlan.size,
+		StageDirs:          stageDirs,
 	})
 	if err != nil {
 		closeOwnedExtras(extraFiles[len(s.Files):])
@@ -302,23 +307,75 @@ func closeOwnedExtras(files []*os.File) {
 	}
 }
 
-func maybeStageMemfdExec(ctx context.Context, targetPath string, files []*os.File, bwrapPath string, inBwrap bool, d deps) (*os.File, error) {
+type memfdStagePlan struct {
+	stage     bool
+	sha256Hex string
+	size      int64
+}
+
+func planMemfdExecStaging(ctx context.Context, targetPath string, files []*os.File, bwrapPath string, inBwrap bool, d deps) (memfdStagePlan, error) {
 	idx, ok := procFDTargetIndex(targetPath, files)
 	if !ok {
-		return nil, nil
+		return memfdStagePlan{}, nil
 	}
 	src := files[idx]
-	if !isMemfdFile(src) {
-		return nil, nil
+	if isMemfdFile(src) {
+		if err := verifySealedMemfd(src); err != nil {
+			return memfdStagePlan{}, err
+		}
+		needStage := !isFileExecutable(src)
+		if !needStage && inBwrap {
+			needStage = d.bwrapMemfdExec == nil || !d.bwrapMemfdExec(ctx, bwrapPath)
+		}
+		if !needStage {
+			return memfdStagePlan{}, nil
+		}
+		size, shaHex, err := hashAndSizeFD(src)
+		if err != nil {
+			return memfdStagePlan{}, err
+		}
+		return memfdStagePlan{stage: true, sha256Hex: shaHex, size: size}, nil
 	}
-	needStage := !isFileExecutable(src)
-	if !needStage && inBwrap {
-		needStage = d.bwrapMemfdExec == nil || !d.bwrapMemfdExec(ctx, bwrapPath)
+	if inBwrap {
+		var st unix.Stat_t
+		if err := unix.Fstat(int(src.Fd()), &st); err != nil {
+			return memfdStagePlan{}, fmt.Errorf("jail: stat executable fd: %w", err)
+		}
+		if st.Nlink == 0 && !hasFSVerityFD(src.Fd()) {
+			return memfdStagePlan{}, errors.New("jail: refusing to pass mutable unlinked executable fd through bwrap without fs-verity. Try: pass a sealed memfd or enable fs-verity on the runtime store")
+		}
 	}
-	if !needStage {
-		return nil, nil
+	return memfdStagePlan{}, nil
+}
+
+func checkExecutableStageDirs(dirs []string, statfsFn func(int) (int64, error)) error {
+	if statfsFn == nil {
+		statfsFn = fdStatfsFlags
 	}
-	return stageUnlinkedExecFromFD(src, d.execDirs(), d.statfsFlags())
+	var reasons []string
+	for _, dir := range dirs {
+		dirfd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			reasons = append(reasons, fmt.Sprintf("%s: %v", dir, err))
+			continue
+		}
+		flags, serr := statfsFn(dirfd)
+		_ = unix.Close(dirfd)
+		if serr != nil {
+			reasons = append(reasons, fmt.Sprintf("%s: statfs: %v", dir, serr))
+			continue
+		}
+		if flags&unix.ST_NOEXEC != 0 {
+			reasons = append(reasons, dir+": mounted noexec")
+			continue
+		}
+		return nil
+	}
+	detail := "no candidate directories"
+	if len(reasons) > 0 {
+		detail = strings.Join(reasons, "; ")
+	}
+	return fmt.Errorf("jail: cannot stage executable copy of memfd binary because no executable staging directory is available (%s). Try: set TMPDIR to a local tmpfs/ext4/xfs/btrfs directory not mounted noexec, or enable fs-verity on the runtime store", detail)
 }
 
 // BwrapVersion returns the installed bubblewrap version string (for example
@@ -344,38 +401,9 @@ func BwrapVersion(ctx context.Context, bwrapPath string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// MemFile creates an anonymous readable non-executable file holding data,
-// backed by memfd on Linux (falling back to an unlinked temp file if
-// memfd_create is unavailable).
+// MemFile creates an anonymous, sealed, non-executable memfd holding data on
+// Linux, verifying all integrity seals and comparing the sealed contents
+// against data before returning. Fails closed if sealed memfd creation fails.
 func MemFile(name string, data []byte) (*os.File, error) {
-	fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC|unix.MFD_NOEXEC_SEAL)
-	if errors.Is(err, unix.EINVAL) {
-		fd, err = unix.MemfdCreate(name, unix.MFD_CLOEXEC)
-	}
-	if err == nil {
-		f := os.NewFile(uintptr(fd), name)
-		if _, werr := f.Write(data); werr != nil {
-			_ = f.Close()
-			return nil, fmt.Errorf("write memfd %s: %w", name, werr)
-		}
-		if _, serr := f.Seek(0, 0); serr != nil {
-			_ = f.Close()
-			return nil, fmt.Errorf("seek memfd %s: %w", name, serr)
-		}
-		return f, nil
-	}
-	f, err := os.CreateTemp("", "jail-"+name+"-*")
-	if err != nil {
-		return nil, fmt.Errorf("create temp file %s: %w", name, err)
-	}
-	_ = os.Remove(f.Name())
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("write temp file %s: %w", name, err)
-	}
-	if _, err := f.Seek(0, 0); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("seek temp file %s: %w", name, err)
-	}
-	return f, nil
+	return memFileWith(name, data, unix.MemfdCreate, nil)
 }

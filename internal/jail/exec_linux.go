@@ -3,6 +3,7 @@
 package jail
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,8 +29,13 @@ type execConfig struct {
 	Rules              []PathRule `json:"rules,omitempty"`
 	Profile            Profile    `json:"profile,omitempty"`
 	InMountNS          bool       `json:"in_mount_ns,omitempty"`
+	SkipLandlock       bool       `json:"skip_landlock,omitempty"`
 	SkipSeccomp        bool       `json:"skip_seccomp,omitempty"`
 	InheritedFileCount int        `json:"inherited_file_count,omitempty"`
+	StageMemfdExec     bool       `json:"stage_memfd_exec,omitempty"`
+	TargetSHA256       string     `json:"target_sha256,omitempty"`
+	TargetSize         int64      `json:"target_size,omitempty"`
+	StageDirs          []string   `json:"stage_dirs,omitempty"`
 }
 
 // LandlockABI returns the running kernel's Landlock ABI version, or 0 when
@@ -49,10 +55,12 @@ func landlockKernelABI() int {
 }
 
 // RunExec implements the internal `jail-exec --config-fd <fd>` trampoline. It
-// reads its confinement plan from the given file descriptor, closes that fd,
-// locks itself to one OS thread, clears dumpability and core dumps, enforces
-// Landlock and seccomp, and replaces itself with the target binary via execve.
-// It never calls setgroups.
+// immediately locks itself to one OS thread, clears dumpability and core dumps
+// (so same-UID processes cannot reach its /proc/<pid>/fd), verifies and reads
+// its sealed memfd confinement plan, optionally stages a sealed memfd binary
+// into a non-dumpable O_TMPFILE|O_EXCL copy, enforces Landlock and seccomp,
+// re-verifies any staged copy right before exec, and replaces itself with the
+// target binary via execve. It never calls setgroups.
 func RunExec(args []string) error {
 	if len(args) != 2 || args[0] != "--config-fd" {
 		return errors.New("jail-exec: expected --config-fd <fd>. Try: invoke commands through internal/jail.Command")
@@ -61,24 +69,10 @@ func RunExec(args []string) error {
 	if err != nil || fdNum < 3 {
 		return fmt.Errorf("jail-exec: invalid config fd %q. Try: invoke commands through internal/jail.Command", args[1])
 	}
-	cfgFile := os.NewFile(uintptr(fdNum), "jail-config")
-	if cfgFile == nil {
-		return errors.New("jail-exec: config fd is not open. Try: invoke commands through internal/jail.Command")
-	}
-	rawCfg, readErr := io.ReadAll(io.LimitReader(cfgFile, 1<<20))
-	_ = cfgFile.Close()
-	if readErr != nil {
-		return fmt.Errorf("jail-exec: read config: %w", readErr)
-	}
-	var cfg execConfig
-	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
-		return fmt.Errorf("jail-exec: decode config: %w", err)
-	}
-	if cfg.TargetPath == "" || len(cfg.Argv) == 0 {
-		return errors.New("jail-exec: missing target command in config")
-	}
 
-	// Keep all confinement syscalls and unix.Exec on the same OS thread.
+	// Keep all confinement syscalls, staging and unix.Exec on the same OS
+	// thread, and become non-dumpable BEFORE reading config or staging any
+	// O_TMPFILE so same-UID processes cannot reach /proc/<pid>/fd.
 	runtime.LockOSThread()
 
 	if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{Cur: 0, Max: 0}); err != nil {
@@ -87,6 +81,31 @@ func RunExec(args []string) error {
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return fmt.Errorf("jail-exec: clear dumpable flag: %w", err)
 	}
+	dumpable, derr := processDumpable()
+	if derr != nil {
+		return fmt.Errorf("jail-exec: verify PR_GET_DUMPABLE==0: %w. Try: check kernel prctl restrictions", derr)
+	}
+	if dumpable != 0 {
+		return fmt.Errorf("jail-exec: PR_GET_DUMPABLE remained %d after PR_SET_DUMPABLE=0. Try: check kernel prctl restrictions", dumpable)
+	}
+
+	cfg, err := readSealedExecConfig(fdNum)
+	if err != nil {
+		return err
+	}
+
+	execTargetPath := cfg.TargetPath
+	var stagedFile *os.File
+	var wantSHA256 []byte
+	if cfg.StageMemfdExec {
+		stagedFile, wantSHA256, err = stageExecTargetInNonDumpableProcess(cfg)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = stagedFile.Close() }()
+		execTargetPath = "/proc/self/fd/" + strconv.Itoa(int(stagedFile.Fd()))
+	}
+
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return fmt.Errorf("jail-exec: set PR_SET_NO_NEW_PRIVS: %w", err)
 	}
@@ -94,8 +113,12 @@ func RunExec(args []string) error {
 		return err
 	}
 
-	if err := applyJailLandlock(cfg); err != nil {
-		return err
+	if !cfg.SkipLandlock {
+		llCfg := cfg
+		llCfg.TargetPath = execTargetPath
+		if err := applyJailLandlock(llCfg); err != nil {
+			return err
+		}
 	}
 
 	if cfg.CloseTargetFD {
@@ -114,10 +137,75 @@ func RunExec(args []string) error {
 		}
 	}
 
-	if err := unix.Exec(cfg.TargetPath, cfg.Argv, cfg.Env); err != nil {
-		return fmt.Errorf("jail-exec: exec %s: %w", cfg.TargetPath, err)
+	if stagedFile != nil {
+		if err := reverifyStagedExecFD(stagedFile, cfg.TargetSize, wantSHA256); err != nil {
+			return fmt.Errorf("jail-exec: pre-exec verify: %w", err)
+		}
+	}
+
+	err = unix.Exec(execTargetPath, cfg.Argv, cfg.Env)
+	runtime.KeepAlive(stagedFile)
+	if err != nil {
+		return fmt.Errorf("jail-exec: exec %s: %w", execTargetPath, err)
 	}
 	return nil
+}
+
+func readSealedExecConfig(fdNum int) (execConfig, error) {
+	cfgFile := os.NewFile(uintptr(fdNum), "jail-config")
+	if cfgFile == nil {
+		return execConfig{}, errors.New("jail-exec: config fd is not open. Try: invoke commands through internal/jail.Command")
+	}
+	defer func() { _ = cfgFile.Close() }()
+	if err := verifySealedMemfd(cfgFile); err != nil {
+		return execConfig{}, fmt.Errorf("jail-exec: reject unsealed config fd: %w", err)
+	}
+	rawCfg, readErr := io.ReadAll(io.LimitReader(cfgFile, 1<<20))
+	if readErr != nil {
+		return execConfig{}, fmt.Errorf("jail-exec: read config: %w", readErr)
+	}
+	var cfg execConfig
+	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
+		return execConfig{}, fmt.Errorf("jail-exec: decode config: %w", err)
+	}
+	if cfg.TargetPath == "" || len(cfg.Argv) == 0 {
+		return execConfig{}, errors.New("jail-exec: missing target command in config")
+	}
+	return cfg, nil
+}
+
+func stageExecTargetInNonDumpableProcess(cfg execConfig) (*os.File, []byte, error) {
+	srcFDNum, ok := parseProcFDNumber(cfg.TargetPath)
+	if !ok {
+		return nil, nil, fmt.Errorf("jail-exec: staged target %q is not a /proc/self/fd descriptor", cfg.TargetPath)
+	}
+	wantSHA256, err := hex.DecodeString(cfg.TargetSHA256)
+	if err != nil || len(wantSHA256) != 32 {
+		return nil, nil, errors.New("jail-exec: invalid staged target SHA-256 in config")
+	}
+	if cfg.TargetSize <= 0 || cfg.TargetSize > maxStagedExecBytes {
+		return nil, nil, fmt.Errorf("jail-exec: invalid staged target size %d", cfg.TargetSize)
+	}
+	dirs := cfg.StageDirs
+	if len(dirs) == 0 {
+		if cfg.InMountNS {
+			dirs = []string{"/tmp"}
+		} else {
+			dirs = defaultExecTempDirs()
+		}
+	}
+	dupFD, err := unix.FcntlInt(uintptr(srcFDNum), unix.F_DUPFD_CLOEXEC, 3)
+	if err != nil {
+		return nil, nil, fmt.Errorf("jail-exec: dup target fd %d: %w", srcFDNum, err)
+	}
+	srcDup := os.NewFile(uintptr(dupFD), "jail-target-memfd")
+	defer func() { _ = srcDup.Close() }()
+
+	rf, err := stageUnlinkedExecFromFD(srcDup, dirs, cfg.TargetSize, wantSHA256, defaultStageExecOps())
+	if err != nil {
+		return nil, nil, err
+	}
+	return rf, wantSHA256, nil
 }
 
 func dropCapabilities() error {

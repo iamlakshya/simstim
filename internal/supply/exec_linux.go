@@ -32,11 +32,15 @@ import (
 //     one byte longer or shorter with digest_mismatch, seals it with
 //     F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_WRITE|F_SEAL_SEAL, hashes from offset 0,
 //     and verifies SHA-256 against spec.SHA256.
-//  3. Unlinked executable fallback: when spec.NoExec is false and the kernel
-//     blocks executable memfds (for example vm.memfd_noexec=2), copies into an
-//     unlinked mode-0500 read-only regular file on an executable filesystem
-//     (zero open write descriptors, nlink == 0) and verifies SHA-256 after
-//     unlinking and closing the write descriptor.
+//  3. Anonymous O_TMPFILE|O_EXCL executable fallback: when spec.NoExec is false
+//     and the kernel blocks executable memfds (for example vm.memfd_noexec=2):
+//     if spec.AllowNonExecMemfd is true, copies into a sealed non-executable
+//     memfd (MFD_NOEXEC_SEAL) so internal/jail can carry the immutable memfd
+//     across bwrap and stage it inside non-dumpable jail-exec; otherwise stages
+//     into an anonymous O_TMPFILE|O_EXCL file ONLY when kernel fs-verity makes
+//     the staged inode permanently immutable or the calling process is already
+//     non-dumpable (PR_GET_DUMPABLE == 0), and verifies SHA-256 after closing
+//     the write descriptor. Fails closed otherwise.
 func OpenVerified(path string, spec VerifiedSpec) (*VerifiedFile, error) {
 	return openVerifiedWith(path, spec, fsverityOps)
 }
@@ -45,6 +49,9 @@ type verifiedCopyOps struct {
 	memfdCreate  func(name string, flags int) (int, error)
 	fstatfsFlags func(fd int) (int64, error)
 	fallbackDirs func(storePath string) []string
+	openTmpfile  func(dirfd int, mode uint32) (int, error)
+	getDumpable  func() (int, error)
+	beforeSeal   func(f *os.File) // optional test hook for pre-seal tampering
 }
 
 func defaultVerifiedCopyOps() verifiedCopyOps {
@@ -52,6 +59,8 @@ func defaultVerifiedCopyOps() verifiedCopyOps {
 		memfdCreate:  unix.MemfdCreate,
 		fstatfsFlags: fdStatfsFlags,
 		fallbackDirs: execFallbackDirs,
+		openTmpfile:  createAnonymousExecFile,
+		getDumpable:  processDumpable,
 	}
 }
 
@@ -99,12 +108,12 @@ func openVerifiedWithCopyOps(path string, rawSpec VerifiedSpec, ops fsverityIOOp
 		}
 	}
 
-	// Step 3-4: sealed memfd copy path (or unlinked executable fallback when
-	// kernel policy blocks executable memfds).
-	return copyToVerifiedCopy(f, path, spec, copyOps)
+	// Step 3-4: sealed memfd copy path (or hardened unlinked executable
+	// fallback when kernel policy blocks executable memfds).
+	return copyToVerifiedCopy(f, path, spec, ops, copyOps)
 }
 
-func copyToVerifiedCopy(src *os.File, storePath string, spec VerifiedSpec, copyOps verifiedCopyOps) (*VerifiedFile, error) {
+func copyToVerifiedCopy(src *os.File, storePath string, spec VerifiedSpec, ops fsverityIOOps, copyOps verifiedCopyOps) (*VerifiedFile, error) {
 	defer func() { _ = src.Close() }()
 
 	memName := sanitizeMemfdName(spec.Name)
@@ -112,12 +121,12 @@ func copyToVerifiedCopy(src *os.File, storePath string, spec VerifiedSpec, copyO
 	if memCreate == nil {
 		memCreate = unix.MemfdCreate
 	}
-	mfd, needFallback, err := createVerifiedMemfd(memName, spec.NoExec, memCreate)
+	mfd, usedNoExecSeal, needFallback, err := createVerifiedMemfd(memName, spec.NoExec, spec.AllowNonExecMemfd, memCreate)
 	if err != nil {
 		return nil, err
 	}
 	if needFallback {
-		return copyToVerifiedUnlinkedFile(src, storePath, spec, copyOps)
+		return copyToVerifiedUnlinkedFile(src, storePath, spec, ops, copyOps)
 	}
 	keep := false
 	defer func() {
@@ -142,11 +151,26 @@ func copyToVerifiedCopy(src *os.File, storePath string, spec VerifiedSpec, copyO
 	if n != spec.Size {
 		return nil, newDigestMismatchError(spec, fmt.Sprintf("file size %d differs from expected %d bytes", n, spec.Size))
 	}
+	if copyOps.beforeSeal != nil {
+		copyOps.beforeSeal(mfd)
+	}
 
-	// Seal before hashing so no writer can mutate bytes between hash and exec.
+	// Seal before hashing so no writer can mutate bytes between hash and exec,
+	// then confirm every required seal via F_GET_SEALS.
 	const allSeals = unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | unix.F_SEAL_WRITE | unix.F_SEAL_SEAL
 	if _, err := unix.FcntlInt(mfd.Fd(), unix.F_ADD_SEALS, allSeals); err != nil {
 		return nil, fmt.Errorf("supply: seal memfd for %s: %w", spec.Name, err)
+	}
+	wantSeals := allSeals
+	if usedNoExecSeal {
+		wantSeals |= unix.F_SEAL_EXEC
+	}
+	gotSeals, err := unix.FcntlInt(mfd.Fd(), unix.F_GET_SEALS, 0)
+	if err != nil {
+		return nil, fmt.Errorf("supply: read memfd seals for %s: %w", spec.Name, err)
+	}
+	if gotSeals&wantSeals != wantSeals {
+		return nil, fmt.Errorf("supply: memfd for %s missing required seals (got=0x%x want=0x%x). Try: run on Linux with memfd sealing enabled", spec.Name, gotSeals, wantSeals)
 	}
 
 	gotHex, err := hashAndRewindVerified(mfd, spec)
@@ -163,17 +187,24 @@ func copyToVerifiedCopy(src *os.File, storePath string, spec VerifiedSpec, copyO
 	}, nil
 }
 
-func createVerifiedMemfd(memName string, noExec bool, memCreate func(string, int) (int, error)) (mfd *os.File, needFallback bool, err error) {
+func createVerifiedMemfd(memName string, noExec, allowNonExec bool, memCreate func(string, int) (int, error)) (mfd *os.File, usedNoExecSeal, needFallback bool, err error) {
 	const baseFlags = unix.MFD_CLOEXEC | unix.MFD_ALLOW_SEALING
-	if noExec {
+	createNonExec := func() (*os.File, bool, error) {
 		fd, cerr := memCreate(memName, baseFlags|unix.MFD_NOEXEC_SEAL)
+		if cerr == nil {
+			return os.NewFile(uintptr(fd), memName), true, nil
+		}
 		if errors.Is(cerr, unix.EINVAL) {
 			fd, cerr = memCreate(memName, baseFlags)
+			if cerr == nil {
+				return os.NewFile(uintptr(fd), memName), false, nil
+			}
 		}
-		if cerr != nil {
-			return nil, false, fmt.Errorf("supply: memfd_create(%s): %w", memName, cerr)
-		}
-		return os.NewFile(uintptr(fd), memName), false, nil
+		return nil, false, fmt.Errorf("supply: memfd_create(%s): %w", memName, cerr)
+	}
+	if noExec {
+		f, noExecSeal, cerr := createNonExec()
+		return f, noExecSeal, false, cerr
 	}
 
 	fd, cerr := memCreate(memName, baseFlags|unix.MFD_EXEC)
@@ -182,20 +213,28 @@ func createVerifiedMemfd(memName string, noExec bool, memCreate func(string, int
 	}
 	if cerr != nil {
 		if errors.Is(cerr, unix.EACCES) || errors.Is(cerr, unix.EPERM) {
-			return nil, true, nil
+			if allowNonExec {
+				f, noExecSeal, nerr := createNonExec()
+				return f, noExecSeal, false, nerr
+			}
+			return nil, false, true, nil
 		}
-		return nil, false, fmt.Errorf("supply: memfd_create(%s): %w", memName, cerr)
+		return nil, false, false, fmt.Errorf("supply: memfd_create(%s): %w", memName, cerr)
 	}
 	var st unix.Stat_t
 	if serr := unix.Fstat(fd, &st); serr != nil {
 		_ = unix.Close(fd)
-		return nil, false, fmt.Errorf("supply: stat memfd(%s): %w", memName, serr)
+		return nil, false, false, fmt.Errorf("supply: stat memfd(%s): %w", memName, serr)
 	}
 	if st.Mode&0o111 == 0 {
 		_ = unix.Close(fd)
-		return nil, true, nil
+		if allowNonExec {
+			f, noExecSeal, nerr := createNonExec()
+			return f, noExecSeal, false, nerr
+		}
+		return nil, false, true, nil
 	}
-	return os.NewFile(uintptr(fd), memName), false, nil
+	return os.NewFile(uintptr(fd), memName), false, false, nil
 }
 
 func hashAndRewindVerified(f *os.File, spec VerifiedSpec) (string, error) {

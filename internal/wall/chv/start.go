@@ -45,6 +45,10 @@ func (p *preparedLaunch) Close() {
 // disk images as inherited descriptors so a rename or write in the store after
 // verification changes nothing that runs (isolation spec 20.5).
 func prepareVerifiedLaunch(cfg VMConfig) (*preparedLaunch, error) {
+	return prepareVerifiedLaunchWith(cfg, false)
+}
+
+func prepareVerifiedLaunchWith(cfg VMConfig, disableJail bool) (*preparedLaunch, error) {
 	shared, err := microvm.PrepareVerifiedLaunch(microvm.VerifyLaunchInput{
 		VMMPath:        cfg.VMMPath,
 		VMMVerify:      cfg.VMMVerify,
@@ -55,6 +59,7 @@ func prepareVerifiedLaunch(cfg VMConfig) (*preparedLaunch, error) {
 		Tools:          cfg.Tools,
 		Image:          cfg.Image,
 		AgentsDiskPath: cfg.AgentsDiskPath,
+		DisableJail:    disableJail,
 		OpenVerified:   openVerifiedFile,
 		OpenReadOnly:   openReadOnlyFile,
 	})

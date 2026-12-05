@@ -21,6 +21,7 @@ type VerifyLaunchInput struct {
 	Tools          DiskVerity
 	Image          *DiskVerity
 	AgentsDiskPath string
+	DisableJail    bool // true only when the VMM runs directly without internal/jail
 
 	// Optional test hooks; default to supply.OpenVerified and supply.OpenReadOnlyNoFollow.
 	OpenVerified func(path string, spec supply.VerifiedSpec) (*supply.VerifiedFile, error)
@@ -94,8 +95,16 @@ func PrepareVerifiedLaunch(in VerifyLaunchInput) (*PreparedLaunch, error) {
 	}
 
 	// 1. Verify VMM binary (fs-verity or sealed memfd) and exec from /proc/self/fd/N.
+	// When launching inside internal/jail, allow a sealed MFD_NOEXEC_SEAL memfd
+	// fallback under vm.memfd_noexec=2 so neither the supervisor nor dumpable
+	// bwrap ever holds a mutable O_TMPFILE; non-dumpable jail-exec stages it
+	// right before execve.
 	if in.VMMVerify != nil {
-		vf, err := openVerified(in.VMMPath, *in.VMMVerify)
+		vmmSpec := *in.VMMVerify
+		if !in.DisableJail {
+			vmmSpec.AllowNonExecMemfd = true
+		}
+		vf, err := openVerified(in.VMMPath, vmmSpec)
 		if err != nil {
 			return nil, err
 		}
