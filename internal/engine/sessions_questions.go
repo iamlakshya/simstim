@@ -25,6 +25,7 @@ type CreateSessionRequest struct {
 	ReturnQuestions    bool
 	SkipRuntimeUpgrade bool
 	Interactive        bool
+	HostLockHeld       bool
 	RuntimeManifest    func() api.RuntimeManifest
 	LoadSetupAnswers   func(string) client.SetupAnswers
 	LoadGrantAnswers   func(string) client.GrantAnswers
@@ -48,6 +49,13 @@ func SessionStartTimeout(wallLevel string) time.Duration {
 // (or returns them to the caller when req.ReturnQuestions is true).
 func (e *Engine) CreateSession(ctx context.Context, req CreateSessionRequest, obs Observer) (*StartSessionResult, error) {
 	obs = SafeObserver(obs)
+	if req.Host.IsSessionMachine() && !req.HostLockHeld {
+		unlock, err := e.store.LockHostShared(e.clientCtx(ctx), req.Host.Name)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	}
 	a := req.Args
 	state := &createSessionState{
 		store:         e.store,

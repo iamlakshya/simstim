@@ -249,12 +249,13 @@ func forgetRemovedSessions(ctx context.Context, cmd *cobra.Command, st *client.S
 	destroyedSet := map[string]bool{}
 	for _, r := range results {
 		h, hasHost := hostByName[r.Host]
+		allowDestroy := hasHost && pruneRowAllowsMachineDestroy(r)
 		for _, s := range r.Sessions {
 			if s.Action != "removed" {
 				continue
 			}
 			byHost[r.Host] = append(byHost[r.Host], s.ID)
-			if hasHost && !destroyedSet[h.Name] && engine.SessionMachineOwnsSession(st, h, &client.Session{ID: s.ID, Name: s.Name}) {
+			if allowDestroy && !destroyedSet[h.Name] && engine.SessionMachineOwnsSession(st, h, &client.Session{ID: s.ID, Name: s.Name}) {
 				destroyedSet[h.Name] = true
 				destroyHosts = append(destroyHosts, h)
 			}
@@ -271,11 +272,23 @@ func forgetRemovedSessions(ctx context.Context, cmd *cobra.Command, st *client.S
 		})
 	}
 	for _, h := range destroyHosts {
-		if err := destroySessionMachine(ctx, cmd, h); err != nil {
+		if err := destroyEmptySessionMachine(ctx, cmd, h); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func pruneRowAllowsMachineDestroy(r pruneHostJSON) bool {
+	if r.Error != "" {
+		return false
+	}
+	for _, s := range r.Sessions {
+		if s.Action == "kept" || s.Action == "error" {
+			return false
+		}
+	}
+	return true
 }
 
 func resolvePruneHosts(st *client.Store, args []string) ([]client.Host, bool, error) {

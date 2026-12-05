@@ -82,6 +82,14 @@ func (e *Engine) startLocalMirrorSession(
 	if err := startCtx.Err(); err != nil {
 		return nil, err
 	}
+	if host.IsSessionMachine() && !startReq.HostLockHeld {
+		unlock, err := e.store.LockHostShared(e.clientCtx(startCtx), host.Name)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		startReq.HostLockHeld = true
+	}
 	if a.Continue && !SupportsMirrorWall(a.Wall) {
 		return nil, &client.UserError{
 			Msg:  "--continue needs a walled session so paths match your laptop",
@@ -124,6 +132,7 @@ func (e *Engine) startLocalMirrorSession(
 			Conn:            conn,
 			Args:            args,
 			Interactive:     opts.Interactive,
+			HostLockHeld:    startReq.HostLockHeld,
 			RuntimeManifest: opts.RuntimeManifest,
 			RememberSetup:   opts.RememberSetup,
 			RememberGrants:  opts.RememberGrants,

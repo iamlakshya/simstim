@@ -167,7 +167,7 @@ func (p *fakeE2BProvider) Create(_ context.Context, req provider.Request) (clien
 	id := fmt.Sprintf("e2b-sb-%d", idx)
 	tr := &fakeE2BTransport{
 		Transport: &clienttest.Transport{
-			Features: []string{"sandbox", api.FeaturePrepare, "secrets"},
+			Features: []string{"sandbox", api.FeaturePrepare, api.FeatureDrain, "secrets"},
 			NewID:    fmt.Sprintf("abcd234%d", idx+1),
 			Answers:  map[string]any{},
 		},

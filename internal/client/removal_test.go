@@ -42,7 +42,38 @@ func TestLockHostContentionAndRelease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LockHost after release: %v", err)
 	}
+	if _, err := client.DefaultStore().LockHostShared(ctx, "box"); !errors.As(err, &ue) || ue.Code != "host_busy" || !strings.Contains(ue.Msg, "host set") {
+		t.Fatalf("LockHostShared during exclusive lock = %v, want host_busy naming host set", err)
+	}
 	unlock2()
+
+	// Multiple shared host locks succeed concurrently and block exclusive LockHost.
+	st := client.DefaultStore()
+	sh1, err := st.LockHostShared(ctx, "box")
+	if err != nil {
+		t.Fatalf("LockHostShared(1): %v", err)
+	}
+	sh2, err := st.LockHostShared(ctx, "box")
+	if err != nil {
+		sh1()
+		t.Fatalf("LockHostShared(2): %v", err)
+	}
+	if _, err := st.LockHost(ctx, "box", "prune"); !errors.As(err, &ue) || ue.Code != "host_busy" {
+		sh2()
+		sh1()
+		t.Fatalf("LockHost during shared locks = %v, want host_busy", err)
+	}
+	sh1()
+	if _, err := st.LockHost(ctx, "box", "prune"); !errors.As(err, &ue) || ue.Code != "host_busy" {
+		sh2()
+		t.Fatalf("LockHost with one shared lock remaining = %v, want host_busy", err)
+	}
+	sh2()
+	unlock3, err := st.LockHost(ctx, "box", "prune")
+	if err != nil {
+		t.Fatalf("LockHost after shared release: %v", err)
+	}
+	unlock3()
 }
 
 func TestRemovalRecordRoundTrip(t *testing.T) {

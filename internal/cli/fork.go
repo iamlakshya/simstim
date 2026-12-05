@@ -131,6 +131,13 @@ func runFork(cmd *cobra.Command, target string, o forkOpts) error {
 		}
 		defer clear(values)
 		h = f.host
+		if f.host.IsSessionMachine() {
+			unlock, lerr := client.StoreFromContext(ctx).LockHostShared(ctx, f.host.Name)
+			if lerr != nil {
+				return lerr
+			}
+			defer unlock()
+		}
 		fctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 		r, ferr := f.conn.Fork(fctx, client.ForkArgs{

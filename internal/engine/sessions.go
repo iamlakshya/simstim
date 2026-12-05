@@ -101,6 +101,9 @@ type StartSessionRequest struct {
 	SkipRemember       bool
 	SkipImagePrepare   bool
 	Interactive        bool
+	// HostLockHeld tells PrepareSessionStart that the caller already holds an
+	// exclusive Store.LockHost for Host.Name (such as `new --machine`).
+	HostLockHeld bool
 
 	// Terminal geometry and identity supplied by the adapter.
 	Terminal Terminal
@@ -148,9 +151,10 @@ type PreparedSessionStart struct {
 	Req             StartSessionRequest
 	Settings        client.Settings
 	DowngradePrompt *DowngradePrompt
+	unlockHost      func()
 }
 
-// Close releases any connection and temporary seed bundles owned by p.
+// Close releases any connection, host lock and temporary seed bundles owned by p.
 func (p *PreparedSessionStart) Close() {
 	if p == nil {
 		return
@@ -162,6 +166,10 @@ func (p *PreparedSessionStart) Close() {
 	if p.OwnedResources && p.Resources != nil {
 		p.Resources.Cleanup()
 		p.Resources = nil
+	}
+	if p.unlockHost != nil {
+		p.unlockHost()
+		p.unlockHost = nil
 	}
 }
 
@@ -194,8 +202,16 @@ func (e *Engine) PrepareSessionStart(ctx context.Context, req StartSessionReques
 	if err != nil {
 		return nil, err
 	}
+	var unlockHost func()
+	if h.IsSessionMachine() && !req.HostLockHeld {
+		unlockHost, err = e.store.LockHostShared(e.clientCtx(ctx), h.Name)
+		if err != nil {
+			return nil, err
+		}
+		req.HostLockHeld = true
+	}
 
-	prep := &PreparedSessionStart{Host: h, Req: req, Settings: settings}
+	prep := &PreparedSessionStart{Host: h, Req: req, Settings: settings, unlockHost: unlockHost}
 	fail := func(err error) (*PreparedSessionStart, error) {
 		prep.Close()
 		return nil, err

@@ -87,13 +87,15 @@ func printLeftoverSessionMachine(cmd *cobra.Command, h client.Host, err error) {
 		cleanName, shown(h.Machine.Provider), shown(h.Machine.ID), errText, brand.Name, client.ShellQuote(cleanName))
 }
 
-// destroySessionMachine destroys h's provider machine (treating an already-gone
-// machine as success) and forgets h from hosts.toml (spec 21.8 step 9).
-func destroySessionMachine(ctx context.Context, cmd *cobra.Command, h client.Host) error {
-	if err := appFromContext(ctx).engine.DestroySessionMachine(ctx, h); err != nil {
+// destroyEmptySessionMachine destroys h's provider machine and forgets h from
+// hosts.toml only after locking h, draining new starts, and confirming zero
+// sessions remain on the host.
+func destroyEmptySessionMachine(ctx context.Context, cmd *cobra.Command, h client.Host) error {
+	destroyed, err := appFromContext(ctx).engine.DestroyEmptySessionMachine(ctx, h)
+	if err != nil {
 		return err
 	}
-	if !jsonOn(cmd) {
+	if destroyed && !jsonOn(cmd) {
 		say(cmd, "Destroyed %s machine %s and forgot %s.\n", shown(h.Machine.Provider), shown(h.Machine.ID), shown(h.Name))
 	}
 	return nil

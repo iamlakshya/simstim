@@ -68,6 +68,13 @@ func (e *Engine) StartUnwalledSession(ctx context.Context, req UnwalledSessionRe
 	}
 	cctx, cancel := context.WithTimeout(e.clientCtx(ctx), timeout)
 	defer cancel()
+	if req.Host.IsSessionMachine() {
+		unlock, err := e.store.LockHostShared(cctx, req.Host.Name)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	}
 
 	conn := req.Conn
 	owned := false

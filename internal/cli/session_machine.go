@@ -260,6 +260,7 @@ func createAndStartSessionMachine(
 		return rollback(err)
 	}
 	startReq.Resources = prep
+	startReq.HostLockHeld = true
 	if m.nonTTYExec {
 		applyNonTTYExecPlaceholderReq(&startReq)
 	}

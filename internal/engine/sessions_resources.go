@@ -237,6 +237,13 @@ func (e *Engine) startWithResources(
 	req StartSessionRequest,
 	obs Observer,
 ) (*StartSessionResult, error) {
+	if h.IsSessionMachine() && !req.HostLockHeld {
+		unlock, err := e.store.LockHostShared(e.clientCtx(ctx), h.Name)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	}
 	a.HostName = h.Name
 	createReq := CreateSessionRequest{
 		Host:               h,
@@ -249,6 +256,7 @@ func (e *Engine) startWithResources(
 		ReturnQuestions:    req.ReturnQuestions,
 		SkipRuntimeUpgrade: req.SkipRuntimeUpgrade,
 		Interactive:        req.Interactive,
+		HostLockHeld:       true,
 		RuntimeManifest:    req.RuntimeManifest,
 		LoadSetupAnswers:   req.LoadSetupAnswers,
 		LoadGrantAnswers:   req.LoadGrantAnswers,

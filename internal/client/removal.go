@@ -98,6 +98,17 @@ func (s *Store) DeleteRemovalRecord(name string) error {
 // as "host rm" or "host set"). If another command holds the lock, it fails at
 // once with host_busy (cli-spec 11.3, rule 13).
 func (s *Store) LockHost(ctx context.Context, name, op string) (unlock func(), err error) {
+	return s.lockHostFile(ctx, name, op, true)
+}
+
+// LockHostShared takes a shared non-blocking lock on name under s so session
+// creation on a per-session machine runs concurrently with other session starts
+// while blocking exclusive machine teardown (such as prune or host rm).
+func (s *Store) LockHostShared(ctx context.Context, name string) (unlock func(), err error) {
+	return s.lockHostFile(ctx, name, "", false)
+}
+
+func (s *Store) lockHostFile(ctx context.Context, name, op string, exclusive bool) (unlock func(), err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, stoppedBefore("lock "+name, err)
 	}
@@ -110,7 +121,7 @@ func (s *Store) LockHost(ctx context.Context, name, op string) (unlock func(), e
 	if err != nil {
 		return nil, lockDirError(path, err)
 	}
-	ok, err := filelock.TryLockFile(f, true)
+	ok, err := filelock.TryLockFile(f, exclusive)
 	if err != nil {
 		_ = f.Close()
 		return nil, &UserError{
@@ -137,11 +148,15 @@ func (s *Store) LockHost(ctx context.Context, name, op string) (unlock func(), e
 		_ = f.Close()
 		return nil, stoppedBefore("lock "+name, err)
 	}
-	_ = f.Truncate(0)
-	_, _ = f.Seek(0, 0)
-	_, _ = f.WriteString(op + "\n")
-	return func() {
+	if exclusive {
 		_ = f.Truncate(0)
+		_, _ = f.Seek(0, 0)
+		_, _ = f.WriteString(op + "\n")
+	}
+	return func() {
+		if exclusive {
+			_ = f.Truncate(0)
+		}
 		_ = filelock.UnlockFile(f)
 		_ = f.Close()
 	}, nil

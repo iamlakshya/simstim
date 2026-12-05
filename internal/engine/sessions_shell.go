@@ -37,21 +37,12 @@ func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, obs
 			return nil, err
 		}
 	}
-	var settings client.Settings
-	if req.Settings != nil {
-		settings = *req.Settings
-	} else {
-		var warn string
-		settings, warn = e.LoadSettingsChecked()
-		if warn != "" {
-			obs.Step(Step{
-				ID:      "config.warning",
-				State:   StepWarn,
-				Message: warn,
-				Detail:  map[string]any{"warning_code": "bad_config"},
-			})
-		}
+	unlock, err := e.lockSessionMachineShared(ctx, req.Host, false)
+	if err != nil {
+		return nil, err
 	}
+	defer unlock()
+	settings := e.loadShellSettings(req.Settings, obs)
 	if !api.UsesSupervisor(req.Target.Wall) {
 		return e.openUnwalledShell(ctx, req, settings)
 	}
@@ -132,4 +123,20 @@ func (e *Engine) finishNewShellSession(ctx context.Context, req OpenShellRequest
 		})
 	}
 	return &OpenShellResult{Session: s, Created: true}
+}
+
+func (e *Engine) loadShellSettings(provided *client.Settings, obs Observer) client.Settings {
+	if provided != nil {
+		return *provided
+	}
+	settings, warn := e.LoadSettingsChecked()
+	if warn != "" {
+		obs.Step(Step{
+			ID:      "config.warning",
+			State:   StepWarn,
+			Message: warn,
+			Detail:  map[string]any{"warning_code": "bad_config"},
+		})
+	}
+	return settings
 }
