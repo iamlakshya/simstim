@@ -1,0 +1,93 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Setting key, such as floor, idle, trusted, drain or label.\u003ckey\u003e."
+          },
+          "old": {
+            "type": "string",
+            "description": "Previous setting value before the change."
+          },
+          "new": {
+            "type": "string",
+            "description": "New setting value after the change."
+          },
+          "removed": {
+            "type": "boolean",
+            "description": "Whether a label key was removed."
+          }
+        },
+        "required": [
+          "key"
+        ]
+      },
+      "description": "Applied setting changes in command-line order."
+    },
+    "trusted": {
+      "type": "boolean",
+      "description": "Host trust setting after the update."
+    },
+    "wall_floor": {
+      "type": "string",
+      "description": "Weakest sandbox wall level after the update."
+    },
+    "idle_stop": {
+      "type": "string",
+      "description": "Configured idle-stop duration for a created host."
+    },
+    "drain": {
+      "type": "object",
+      "properties": {
+        "draining": {
+          "type": "boolean",
+          "description": "Whether the host is draining new sandboxes."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Reason the host is draining."
+        },
+        "since": {
+          "type": "string",
+          "description": "UTC timestamp when draining started.",
+          "format": "date-time"
+        }
+      },
+      "description": "Live host drain state when drain was updated.",
+      "required": [
+        "draining"
+      ]
+    },
+    "labels": {
+      "type": "object",
+      "description": "Host labels after the update.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "$id": "urn:schema:v1:host_set",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host settings update",
+  "description": "Applied per-host setting changes and resulting host settings.",
+  "required": [
+    "v",
+    "host",
+    "changes",
+    "trusted"
+  ]
+}

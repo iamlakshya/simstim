@@ -229,7 +229,7 @@ Enter or `n` keeps the session, and exits with 130. The folder stays. A worktree
 simstim rm my-server/app -y
 ```
 
-Until v0.4.0 and 11 November 2027, whichever comes later, `rm` without a terminal and without `-y` still deletes, and prints a warning. After that, it fails with exit code 4, and names `-y`.
+Until v0.4.0 and 5 December 2027, whichever comes later, `rm` without a terminal and without `-y` still deletes, and prints a warning. After that, it fails with exit code 4, and names `-y`.
 
 ## Run throwaway and parallel sessions
 
@@ -318,7 +318,7 @@ Both the host and the client redact logs before printing (in plain text, `--json
 
 ## Old names
 
-These still work, and print a warning on stderr, until v0.4.0 and 11 November 2027, whichever comes later. Their `Try:` lines name the new form:
+These still work, and print a warning on stderr, until v0.4.0 and 5 December 2027, whichever comes later. Their `Try:` lines name the new form:
 
 | Old | New |
 | --- | --- |

@@ -1,0 +1,54 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "action": {
+      "type": "string",
+      "description": "Operation performed: written or removed."
+    },
+    "config_path": {
+      "type": "string",
+      "description": "Path to the generated SSH config file."
+    },
+    "known_hosts_path": {
+      "type": "string",
+      "description": "Path to the generated SSH known_hosts file."
+    },
+    "user_config_path": {
+      "type": "string",
+      "description": "Path to the user's ~/.ssh/config file."
+    },
+    "include_line": {
+      "type": "string",
+      "description": "Include directive for ~/.ssh/config."
+    },
+    "include_added": {
+      "type": "boolean",
+      "description": "Whether the Include line was newly added to ~/.ssh/config."
+    },
+    "include_present": {
+      "type": "boolean",
+      "description": "Whether ~/.ssh/config includes the generated SSH config."
+    },
+    "removed_include": {
+      "type": "boolean",
+      "description": "Whether the Include line was removed from ~/.ssh/config."
+    },
+    "removed_dir": {
+      "type": "boolean",
+      "description": "Whether the generated SSH config folder was removed."
+    }
+  },
+  "$id": "urn:schema:v1:ssh_config",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SSH config result",
+  "description": "Managed SSH config paths and ~/.ssh/config Include status written or removed.",
+  "required": [
+    "v",
+    "action"
+  ]
+}

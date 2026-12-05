@@ -1,0 +1,73 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "event": {
+      "type": "string",
+      "description": "Event kind that was sent."
+    },
+    "ok": {
+      "type": "boolean",
+      "description": "Whether every destination received the test alert."
+    },
+    "failed": {
+      "type": "integer",
+      "description": "Number of destinations that did not receive the test alert."
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Destination type: command, ntfy or webhook."
+          },
+          "target": {
+            "type": "string",
+            "description": "Redacted destination target or command line."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Whether delivery succeeded."
+          },
+          "error": {
+            "type": "string",
+            "description": "Delivery error message when ok is false."
+          },
+          "ms": {
+            "type": "integer",
+            "description": "Delivery latency in milliseconds."
+          }
+        },
+        "required": [
+          "type",
+          "target",
+          "ok",
+          "ms"
+        ]
+      },
+      "description": "Per-destination delivery outcomes."
+    }
+  },
+  "$id": "urn:schema:v1:host_alerts_test",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host alerts test result",
+  "description": "Per-destination delivery outcomes from sending a test alert.",
+  "required": [
+    "v",
+    "host",
+    "event",
+    "ok",
+    "failed",
+    "results"
+  ]
+}

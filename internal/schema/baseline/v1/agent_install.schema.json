@@ -1,0 +1,586 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "agent": {
+      "type": "string",
+      "description": "Agent kind."
+    },
+    "title": {
+      "type": "string",
+      "description": "Agent display title."
+    },
+    "installed": {
+      "type": "boolean",
+      "description": "Whether the agent was already installed without running the installer."
+    },
+    "started": {
+      "type": "boolean",
+      "description": "Whether an installer session was started."
+    },
+    "reinstall": {
+      "type": "boolean",
+      "description": "Whether --reinstall was requested."
+    },
+    "check": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "Agent kind."
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title."
+        },
+        "support": {
+          "type": "string",
+          "description": "Support level: first-class, supported or best-effort."
+        },
+        "installed": {
+          "type": "boolean",
+          "description": "Whether the agent binary was found."
+        },
+        "path": {
+          "type": "string",
+          "description": "Resolved binary path."
+        },
+        "on_path": {
+          "type": "boolean",
+          "description": "Whether a login shell finds the binary on PATH."
+        },
+        "login": {
+          "type": "string",
+          "description": "Login state: yes, no or unknown."
+        },
+        "login_how": {
+          "type": "string",
+          "description": "How login status was detected."
+        }
+      },
+      "description": "Existing agent check details when already installed.",
+      "required": [
+        "kind",
+        "title",
+        "support",
+        "installed",
+        "on_path",
+        "login"
+      ]
+    },
+    "session": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string",
+          "description": "Stable session address in host/id form."
+        },
+        "agent": {
+          "type": "string",
+          "description": "Agent kind such as claude, codex or shell."
+        },
+        "alive": {
+          "type": "boolean",
+          "description": "Whether the session process is currently alive."
+        },
+        "bound_secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Secret names held only on the trusted egress gateway."
+        },
+        "claimed": {
+          "type": "boolean",
+          "description": "Whether state, source and reason were reported from inside the wall."
+        },
+        "cols": {
+          "type": "integer",
+          "description": "Terminal width in columns."
+        },
+        "copies_pending": {
+          "type": "boolean",
+          "description": "Whether initial laptop copies have not been sent yet."
+        },
+        "cpu_percent": {
+          "type": "number",
+          "description": "Live CPU usage percentage from the session's cgroup."
+        },
+        "cpus": {
+          "type": "integer",
+          "description": "Configured CPU quota cap."
+        },
+        "created_at": {
+          "type": "string",
+          "description": "UTC timestamp when the session was created.",
+          "format": "date-time"
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working folder path."
+        },
+        "debug_until": {
+          "type": "string",
+          "description": "UTC timestamp when session debugging turns off automatically.",
+          "format": "date-time"
+        },
+        "decoy_detail": {
+          "type": "string",
+          "description": "Detail of the triggered decoy credential tripwire."
+        },
+        "decoy_used": {
+          "type": "boolean",
+          "description": "Whether a decoy credential tripwire was triggered in this session."
+        },
+        "disk_max": {
+          "type": "integer",
+          "description": "Session disk cap in bytes."
+        },
+        "exit_code": {
+          "type": "integer",
+          "description": "Exit code when the session program ended."
+        },
+        "exposed_secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Secret names exposed directly in the sandbox environment."
+        },
+        "fork_of": {
+          "type": "string",
+          "description": "Source session ID when this session was created by fork."
+        },
+        "fork_of_name": {
+          "type": "string",
+          "description": "Source session display name at fork time."
+        },
+        "full_screen": {
+          "type": "boolean",
+          "description": "Whether the program is using the alternate screen."
+        },
+        "held": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Destinations currently waiting for network approval."
+        },
+        "host": {
+          "type": "string",
+          "description": "Saved host name."
+        },
+        "host_version": {
+          "type": "string",
+          "description": "Host helper version running this session."
+        },
+        "id": {
+          "type": "string",
+          "description": "Immutable session identifier."
+        },
+        "last_activity_at": {
+          "type": "string",
+          "description": "UTC timestamp of last terminal activity.",
+          "format": "date-time"
+        },
+        "last_attached_at": {
+          "type": "string",
+          "description": "UTC timestamp of last client attach.",
+          "format": "date-time"
+        },
+        "layers_hash": {
+          "type": "string",
+          "description": "SHA-256 hash of merged policy layers."
+        },
+        "left_on_laptop": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Private laptop files skipped when mirroring the workspace."
+        },
+        "lockdown": {
+          "type": "boolean",
+          "description": "Whether host-wide lockdown is active on this session."
+        },
+        "max_run_seconds": {
+          "type": "integer",
+          "description": "Maximum unattended run duration in seconds."
+        },
+        "memory_current": {
+          "type": "integer",
+          "description": "Current memory usage in bytes."
+        },
+        "memory_max": {
+          "type": "integer",
+          "description": "Configured memory cap in bytes."
+        },
+        "missing_secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Requested secrets unavailable when the session started."
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable session name."
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Informational notes recorded at session start."
+        },
+        "oom_killed": {
+          "type": "boolean",
+          "description": "Whether the session was terminated by the memory cap."
+        },
+        "place_reason": {
+          "type": "string",
+          "description": "Why automatic placement chose this host."
+        },
+        "placed_by": {
+          "type": "string",
+          "description": "How the host was chosen, such as auto."
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "Guest ports granted for forwarding."
+        },
+        "profile": {
+          "type": "string",
+          "description": "Active policy profile name."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Reason for the current state."
+        },
+        "remove_on_exit": {
+          "type": "boolean",
+          "description": "Whether the session was started with --rm."
+        },
+        "repo": {
+          "type": "string",
+          "description": "Associated repository origin."
+        },
+        "repo_sections": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Matched repository policy section names."
+        },
+        "rows": {
+          "type": "integer",
+          "description": "Terminal height in rows."
+        },
+        "sandbox_of": {
+          "type": "string",
+          "description": "Primary session ID when sharing another session's sandbox."
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Secret names requested by this session."
+        },
+        "seed_repos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Seeded repository names."
+        },
+        "signal": {
+          "type": "string",
+          "description": "Signal name that ended the program."
+        },
+        "since": {
+          "type": "string",
+          "description": "UTC timestamp when the current state began.",
+          "format": "date-time"
+        },
+        "source": {
+          "type": "string",
+          "description": "How the session state was learned (hooks, process or screen)."
+        },
+        "ssh_connections": {
+          "type": "integer",
+          "description": "Number of open ssh-proxy editor connections."
+        },
+        "ssh_keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "SSH key names served by the sandbox SSH agent."
+        },
+        "state": {
+          "type": "string",
+          "description": "Current session state such as working, needs_input, stopped or errored."
+        },
+        "task": {
+          "type": "string",
+          "description": "Short task note recorded at start."
+        },
+        "unit": {
+          "type": "string",
+          "description": "Systemd user unit name on the host."
+        },
+        "unknown": {
+          "type": "string",
+          "description": "Network unknown-destination action (ask, deny or allow)."
+        },
+        "usage": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "Model identifier."
+                },
+                "input_tokens": {
+                  "type": "integer",
+                  "description": "Prompt input tokens."
+                },
+                "cache_creation_input_tokens": {
+                  "type": "integer",
+                  "description": "Cache creation input tokens."
+                },
+                "cache_read_input_tokens": {
+                  "type": "integer",
+                  "description": "Cache read input tokens."
+                },
+                "output_tokens": {
+                  "type": "integer",
+                  "description": "Generated output tokens."
+                },
+                "reasoning_tokens": {
+                  "type": "integer",
+                  "description": "Reasoning tokens."
+                },
+                "total_tokens": {
+                  "type": "integer",
+                  "description": "Total tokens counted."
+                },
+                "web_search_requests": {
+                  "type": "integer",
+                  "description": "Model web search requests."
+                },
+                "estimated": {
+                  "type": "boolean",
+                  "description": "Whether token counts were estimated."
+                },
+                "requests": {
+                  "type": "integer",
+                  "description": "Number of model API requests."
+                },
+                "estimated_requests": {
+                  "type": "integer",
+                  "description": "Number of requests with estimated counts."
+                }
+              },
+              "description": "Cumulative token usage across all models."
+            },
+            "by_model": {
+              "type": "object",
+              "description": "Token usage keyed by model identifier.",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "description": "Model identifier."
+                  },
+                  "input_tokens": {
+                    "type": "integer",
+                    "description": "Prompt input tokens."
+                  },
+                  "cache_creation_input_tokens": {
+                    "type": "integer",
+                    "description": "Cache creation input tokens."
+                  },
+                  "cache_read_input_tokens": {
+                    "type": "integer",
+                    "description": "Cache read input tokens."
+                  },
+                  "output_tokens": {
+                    "type": "integer",
+                    "description": "Generated output tokens."
+                  },
+                  "reasoning_tokens": {
+                    "type": "integer",
+                    "description": "Reasoning tokens."
+                  },
+                  "total_tokens": {
+                    "type": "integer",
+                    "description": "Total tokens counted."
+                  },
+                  "web_search_requests": {
+                    "type": "integer",
+                    "description": "Model web search requests."
+                  },
+                  "estimated": {
+                    "type": "boolean",
+                    "description": "Whether token counts were estimated."
+                  },
+                  "requests": {
+                    "type": "integer",
+                    "description": "Number of model API requests."
+                  },
+                  "estimated_requests": {
+                    "type": "integer",
+                    "description": "Number of requests with estimated counts."
+                  }
+                }
+              }
+            },
+            "budget": {
+              "type": "integer",
+              "description": "Configured token budget for the session."
+            }
+          },
+          "description": "Model token usage and budget.",
+          "required": [
+            "total"
+          ]
+        },
+        "wall": {
+          "type": "object",
+          "properties": {
+            "level": {
+              "type": "string",
+              "description": "Sandbox wall level: none, process, gvisor or microvm."
+            },
+            "next_level": {
+              "type": "string",
+              "description": "Wall level that takes effect at the next start when changed live."
+            },
+            "driver": {
+              "type": "string",
+              "description": "Wall driver name such as bwrap, runsc, chv, firecracker or none."
+            },
+            "version": {
+              "type": "string",
+              "description": "Driver version string when known."
+            },
+            "floor": {
+              "type": "string",
+              "description": "Host wall floor in effect."
+            },
+            "downgraded_from": {
+              "type": "string",
+              "description": "Original level or floor when started with --downgrade."
+            },
+            "preset": {
+              "type": "string",
+              "description": "Network preset: locked, balanced or open."
+            },
+            "package_managers": {
+              "type": "string",
+              "description": "Package manager guard mode: guarded, strict or off."
+            },
+            "min_release_age": {
+              "type": "string",
+              "description": "Minimum package release age gate such as 7d."
+            },
+            "image": {
+              "type": "string",
+              "description": "Session OCI image reference."
+            },
+            "image_digest": {
+              "type": "string",
+              "description": "Pinned session image digest."
+            },
+            "system": {
+              "type": "string",
+              "description": "MicroVM root filesystem mode: reset or keep."
+            },
+            "docker": {
+              "type": "boolean",
+              "description": "Whether dockerd is enabled inside the microvm."
+            },
+            "sudo": {
+              "type": "boolean",
+              "description": "Whether passwordless sudo is enabled inside the microvm."
+            },
+            "guest_home": {
+              "type": "string",
+              "description": "Home directory path inside the sandbox."
+            },
+            "workspace_guest": {
+              "type": "string",
+              "description": "Workspace mount path inside the sandbox."
+            },
+            "checkpoints": {
+              "type": "integer",
+              "description": "Maximum microvm disk checkpoints kept."
+            },
+            "checkpoints_paused": {
+              "type": "string",
+              "description": "Reason checkpoints are paused, such as low disk."
+            },
+            "checkpoints_off": {
+              "type": "string",
+              "description": "Reason checkpoints are off on this sandbox."
+            },
+            "memory_kept": {
+              "type": "boolean",
+              "description": "Whether a stopped microvm has a saved memory snapshot on disk."
+            },
+            "own_account": {
+              "type": "boolean",
+              "description": "Whether the sandbox VMM runs under a dedicated slot account."
+            },
+            "slot": {
+              "type": "string",
+              "description": "Dedicated slot account name when separate accounts are active."
+            }
+          },
+          "description": "Sandbox wall metadata.",
+          "required": [
+            "level",
+            "driver"
+          ]
+        }
+      },
+      "description": "Started installer session when started is true.",
+      "required": [
+        "address",
+        "alive",
+        "cols",
+        "host",
+        "id",
+        "rows"
+      ]
+    }
+  },
+  "$id": "urn:schema:v1:agent_install",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent install result",
+  "description": "Existing agent check or started detached installer session returned by agents install --json.",
+  "required": [
+    "v",
+    "host",
+    "agent",
+    "title",
+    "installed",
+    "started"
+  ]
+}

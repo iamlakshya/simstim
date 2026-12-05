@@ -24,7 +24,83 @@
     },
     "when": {
       "type": "string",
-      "description": "When the removal takes effect (next_start)."
+      "description": "When the removal takes effect: now or next_start."
+    },
+    "updated": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Saved host name."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Immutable session identifier."
+          },
+          "session": {
+            "type": "string",
+            "description": "Human-readable session name."
+          },
+          "layers_hash": {
+            "type": "string",
+            "description": "New SHA-256 hash of merged config layers."
+          },
+          "next_start": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Settings that will take effect at the next start."
+          }
+        },
+        "required": [
+          "host",
+          "session_id",
+          "session",
+          "layers_hash"
+        ]
+      },
+      "description": "Running sandboxes updated immediately by policy.replace."
+    },
+    "failed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Saved host name."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Immutable session identifier."
+          },
+          "session": {
+            "type": "string",
+            "description": "Human-readable session name."
+          },
+          "error": {
+            "type": "string",
+            "description": "Failure message."
+          }
+        },
+        "required": [
+          "host",
+          "session_id",
+          "session",
+          "error"
+        ]
+      },
+      "description": "Running sandboxes whose live policy update failed."
+    },
+    "unreached": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Hosts that could not be reached and queued for next contact."
     }
   },
   "$id": "urn:schema:v1:policy_remove",

@@ -51,7 +51,7 @@ These still work, and print a warning on stderr, until their end.
 
 | Old | New | Works until |
 | --- | --- | --- |
-| --memory &lt;number&gt; | --memory &lt;number&gt;G | v0.4.0 and 11 November 2027, whichever comes later |
-| --disk &lt;number&gt; | --disk &lt;number&gt;G | v0.4.0 and 11 November 2027, whichever comes later |
+| --memory &lt;number&gt; | --memory &lt;number&gt;G | v0.4.0 and 5 December 2027, whichever comes later |
+| --disk &lt;number&gt; | --disk &lt;number&gt;G | v0.4.0 and 5 December 2027, whichever comes later |
 
 Part of [`host`](host.md): add, create, list, test and remove hosts.

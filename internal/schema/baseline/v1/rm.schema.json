@@ -1,0 +1,78 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "id": {
+      "type": "string",
+      "description": "Immutable session identifier."
+    },
+    "address": {
+      "type": "string",
+      "description": "Stable session address in host/id form."
+    },
+    "name": {
+      "type": "string",
+      "description": "Deleted session name."
+    },
+    "deleted": {
+      "type": "boolean",
+      "description": "Whether the session was deleted."
+    },
+    "sessions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Immutable session identifier."
+          },
+          "name": {
+            "type": "string",
+            "description": "Human-readable session name."
+          },
+          "address": {
+            "type": "string",
+            "description": "Stable session address in host/id form."
+          }
+        },
+        "required": [
+          "id",
+          "address"
+        ]
+      },
+      "description": "All sessions removed when deleting a multi-session sandbox."
+    },
+    "worktree": {
+      "type": "string",
+      "description": "Worktree note when the session's worktree was kept."
+    },
+    "worktree_code": {
+      "type": "string",
+      "description": "Error code explaining why the worktree was kept."
+    },
+    "worktree_hint": {
+      "type": "string",
+      "description": "Suggested next step when the worktree was kept."
+    }
+  },
+  "$id": "urn:schema:v1:rm",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Session removal result",
+  "description": "Deleted session details, removed child sessions and any kept-worktree note.",
+  "required": [
+    "v",
+    "host",
+    "id",
+    "address",
+    "deleted"
+  ]
+}

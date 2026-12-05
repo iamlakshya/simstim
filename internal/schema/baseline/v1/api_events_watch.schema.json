@@ -1,0 +1,105 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "following": {
+      "type": "boolean",
+      "description": "True when a live events.event stream is open."
+    },
+    "subscription_id": {
+      "type": "string",
+      "description": "Subscription identifier to pass to events.unwatch when following is true."
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "v": {
+            "type": "integer",
+            "description": "Schema version number (1)."
+          },
+          "event": {
+            "type": "string",
+            "description": "Event kind such as state_changed, needs_input, turn_done or ended."
+          },
+          "host": {
+            "type": "string",
+            "description": "Saved host name."
+          },
+          "session": {
+            "type": "string",
+            "description": "Session identifier."
+          },
+          "name": {
+            "type": "string",
+            "description": "Session name."
+          },
+          "agent": {
+            "type": "string",
+            "description": "Agent kind."
+          },
+          "time": {
+            "type": "string",
+            "description": "UTC timestamp of the event.",
+            "format": "date-time"
+          },
+          "state": {
+            "type": "string",
+            "description": "New session state."
+          },
+          "prev": {
+            "type": "string",
+            "description": "Previous session state."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Reason code or summary."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Extra event detail."
+          },
+          "exit_code": {
+            "type": "integer",
+            "description": "Program exit code."
+          },
+          "signal": {
+            "type": "string",
+            "description": "Terminating signal name."
+          },
+          "oom": {
+            "type": "boolean",
+            "description": "True when the memory cap stopped the process."
+          },
+          "turn_ms": {
+            "type": "integer",
+            "description": "Completed agent turn duration in milliseconds."
+          },
+          "target": {
+            "type": "string",
+            "description": "Network or door target."
+          }
+        },
+        "required": [
+          "v",
+          "event",
+          "time"
+        ]
+      },
+      "description": "Snapshot events ordered by time when following is false."
+    }
+  },
+  "$id": "urn:schema:v1:api_events_watch",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stdio API events watch result",
+  "description": "Snapshot events or live subscription identifier returned by the experimental events.watch JSON-RPC method and MCP events_list tool.",
+  "required": [
+    "v",
+    "following"
+  ]
+}

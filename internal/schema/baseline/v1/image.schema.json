@@ -8,15 +8,15 @@
     },
     "ref": {
       "type": "string",
-      "description": "OCI image reference."
+      "description": "OCI or saved image reference."
     },
     "digest": {
       "type": "string",
-      "description": "Pinned manifest list or image digest."
+      "description": "Pinned manifest list, image or saved rootfs.img digest."
     },
     "platform_digest": {
       "type": "string",
-      "description": "Resolved platform manifest digest."
+      "description": "Resolved platform manifest or saved rootfs.img digest."
     },
     "arch": {
       "type": "string",
@@ -44,12 +44,27 @@
       "type": "string",
       "description": "UTC timestamp when the image was last used.",
       "format": "date-time"
+    },
+    "saved": {
+      "type": "boolean",
+      "description": "Whether the image was created by image save on this host."
+    },
+    "made_on": {
+      "type": "string",
+      "description": "Host name where a saved image was made (host-scoped)."
+    },
+    "dropped_pins": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Saved image pin references dropped from images.lock by image rm."
     }
   },
   "$id": "urn:schema:v1:image",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Session image",
-  "description": "One converted OCI session image record stored on a host.",
+  "description": "One converted OCI or saved session image record stored on a host.",
   "required": [
     "v",
     "ref",

@@ -1,0 +1,87 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "event": {
+      "type": "string",
+      "description": "Alert event kind such as needs_input, turn_done, failed, oom or test."
+    },
+    "host": {
+      "type": "string",
+      "description": "Host name where the event occurred."
+    },
+    "session": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Immutable session identifier."
+        },
+        "name": {
+          "type": "string",
+          "description": "Session display name."
+        },
+        "agent": {
+          "type": "string",
+          "description": "Agent kind such as claude, codex or shell."
+        },
+        "dir": {
+          "type": "string",
+          "description": "Session working folder path."
+        }
+      },
+      "description": "Session associated with the alert.",
+      "required": [
+        "id",
+        "name",
+        "agent",
+        "dir"
+      ]
+    },
+    "time": {
+      "type": "string",
+      "description": "UTC timestamp when the event occurred (RFC 3339).",
+      "format": "date-time"
+    },
+    "exit_code": {
+      "type": "integer",
+      "description": "Process exit code when the session program ended."
+    },
+    "signal": {
+      "type": "string",
+      "description": "Terminating signal name when the session program ended by signal."
+    },
+    "detail": {
+      "type": "string",
+      "description": "Agent question or screen snippet, included only when detail is enabled."
+    },
+    "detail_from": {
+      "type": "string",
+      "description": "Origin of detail text, such as guest for walled sessions."
+    },
+    "reason": {
+      "type": "string",
+      "description": "Cause of a sandbox stop or error, such as max_run, idle_stop or stop."
+    },
+    "summary": {
+      "type": "string",
+      "description": "One-line human-readable summary of the event."
+    }
+  },
+  "$id": "urn:schema:v1:alert_event",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Alert event",
+  "description": "JSON event sent to an alert command or laptop hook on stdin, or a JSON webhook by HTTP POST.",
+  "required": [
+    "v",
+    "event",
+    "host",
+    "session",
+    "time",
+    "summary"
+  ]
+}

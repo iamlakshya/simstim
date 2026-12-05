@@ -299,9 +299,17 @@
                 "type": "string",
                 "description": "Session disk cap."
               },
+              "checkpoints": {
+                "type": "integer",
+                "description": "Maximum microvm disk checkpoints kept (0 turns checkpoints off)."
+              },
               "idle_stop": {
                 "type": "string",
                 "description": "Idle-stop duration."
+              },
+              "idle_keep_memory": {
+                "type": "boolean",
+                "description": "Whether idle_stop keeps microvm memory on disk."
               },
               "paste": {
                 "type": "string",
@@ -354,6 +362,10 @@
               "keep_caches": {
                 "type": "boolean",
                 "description": "Keep caches across starts."
+              },
+              "decoys": {
+                "type": "boolean",
+                "description": "Plant decoy credential files and egress tripwires."
               },
               "max_run": {
                 "type": "string",
@@ -570,9 +582,17 @@
                     "type": "string",
                     "description": "Session disk cap."
                   },
+                  "checkpoints": {
+                    "type": "integer",
+                    "description": "Maximum microvm disk checkpoints kept (0 turns checkpoints off)."
+                  },
                   "idle_stop": {
                     "type": "string",
                     "description": "Idle-stop duration."
+                  },
+                  "idle_keep_memory": {
+                    "type": "boolean",
+                    "description": "Whether idle_stop keeps microvm memory on disk."
                   },
                   "paste": {
                     "type": "string",
@@ -625,6 +645,10 @@
                   "keep_caches": {
                     "type": "boolean",
                     "description": "Keep caches across starts."
+                  },
+                  "decoys": {
+                    "type": "boolean",
+                    "description": "Plant decoy credential files and egress tripwires."
                   },
                   "max_run": {
                     "type": "string",
@@ -926,9 +950,17 @@
               "type": "string",
               "description": "Session disk cap."
             },
+            "checkpoints": {
+              "type": "integer",
+              "description": "Maximum microvm disk checkpoints kept (0 turns checkpoints off)."
+            },
             "idle_stop": {
               "type": "string",
               "description": "Idle-stop duration."
+            },
+            "idle_keep_memory": {
+              "type": "boolean",
+              "description": "Whether idle_stop keeps microvm memory on disk."
             },
             "paste": {
               "type": "string",
@@ -981,6 +1013,10 @@
             "keep_caches": {
               "type": "boolean",
               "description": "Keep caches across starts."
+            },
+            "decoys": {
+              "type": "boolean",
+              "description": "Plant decoy credential files and egress tripwires."
             },
             "max_run": {
               "type": "string",
@@ -1365,9 +1401,17 @@
                     "type": "string",
                     "description": "Session disk cap."
                   },
+                  "checkpoints": {
+                    "type": "integer",
+                    "description": "Maximum microvm disk checkpoints kept (0 turns checkpoints off)."
+                  },
                   "idle_stop": {
                     "type": "string",
                     "description": "Idle-stop duration."
+                  },
+                  "idle_keep_memory": {
+                    "type": "boolean",
+                    "description": "Whether idle_stop keeps microvm memory on disk."
                   },
                   "paste": {
                     "type": "string",
@@ -1420,6 +1464,10 @@
                   "keep_caches": {
                     "type": "boolean",
                     "description": "Keep caches across starts."
+                  },
+                  "decoys": {
+                    "type": "boolean",
+                    "description": "Plant decoy credential files and egress tripwires."
                   },
                   "max_run": {
                     "type": "string",
@@ -1636,9 +1684,17 @@
                         "type": "string",
                         "description": "Session disk cap."
                       },
+                      "checkpoints": {
+                        "type": "integer",
+                        "description": "Maximum microvm disk checkpoints kept (0 turns checkpoints off)."
+                      },
                       "idle_stop": {
                         "type": "string",
                         "description": "Idle-stop duration."
+                      },
+                      "idle_keep_memory": {
+                        "type": "boolean",
+                        "description": "Whether idle_stop keeps microvm memory on disk."
                       },
                       "paste": {
                         "type": "string",
@@ -1691,6 +1747,10 @@
                       "keep_caches": {
                         "type": "boolean",
                         "description": "Keep caches across starts."
+                      },
+                      "decoys": {
+                        "type": "boolean",
+                        "description": "Plant decoy credential files and egress tripwires."
                       },
                       "max_run": {
                         "type": "string",

@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "subscription_id": {
+      "type": "string",
+      "description": "Subscription identifier that was cancelled."
+    },
+    "stopped": {
+      "type": "boolean",
+      "description": "True when the subscription was active and has been stopped."
+    }
+  },
+  "$id": "urn:schema:v1:api_events_unwatch",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stdio API events unwatch result",
+  "description": "Cancellation status returned by the experimental events.unwatch JSON-RPC method.",
+  "required": [
+    "v",
+    "subscription_id",
+    "stopped"
+  ]
+}

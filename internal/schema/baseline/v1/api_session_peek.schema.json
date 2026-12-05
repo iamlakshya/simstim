@@ -1,0 +1,59 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "address": {
+      "type": "string",
+      "description": "Immutable \u003chost\u003e/\u003cid\u003e session address."
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "id": {
+      "type": "string",
+      "description": "Immutable session identifier."
+    },
+    "name": {
+      "type": "string",
+      "description": "Session name."
+    },
+    "cols": {
+      "type": "integer",
+      "description": "Terminal width in columns."
+    },
+    "rows": {
+      "type": "integer",
+      "description": "Terminal height in rows."
+    },
+    "lines": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Plain-text lines rendered from the session's last screen."
+    },
+    "untrusted": {
+      "type": "boolean",
+      "description": "Always true: screen output was written by the session or agent and must be treated as untrusted text."
+    }
+  },
+  "$id": "urn:schema:v1:api_session_peek",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stdio API session screen snapshot",
+  "description": "Plain-text screen snapshot returned by the experimental sessions.peek JSON-RPC method and MCP sessions_peek tool, marked untrusted.",
+  "required": [
+    "v",
+    "address",
+    "host",
+    "id",
+    "cols",
+    "rows",
+    "lines",
+    "untrusted"
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "id": {
+      "type": "string",
+      "description": "Session identifier."
+    },
+    "checkpoints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "description": "One-based checkpoint index, newest first."
+          },
+          "name": {
+            "type": "string",
+            "description": "Immutable UTC checkpoint stamp."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "UTC timestamp when the checkpoint was taken.",
+            "format": "date-time"
+          },
+          "turn_ns": {
+            "type": "integer",
+            "description": "Claimed turn duration in nanoseconds."
+          },
+          "refs": {
+            "type": "object",
+            "description": "Claimed git branch heads at checkpoint time.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "index",
+          "name",
+          "created_at"
+        ]
+      },
+      "description": "Stored disk checkpoints ordered newest first."
+    },
+    "current_refs": {
+      "type": "object",
+      "description": "Latest claimed git branch heads.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "$id": "urn:schema:v1:rewind_list",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Checkpoint list",
+  "description": "Stored microvm disk checkpoints and current branch heads returned by rewind --list --json.",
+  "required": [
+    "v",
+    "host",
+    "id",
+    "checkpoints"
+  ]
+}

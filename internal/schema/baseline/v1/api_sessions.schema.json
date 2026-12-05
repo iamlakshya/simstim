@@ -1,0 +1,538 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "hosts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "v": {
+            "type": "integer",
+            "description": "Schema version number (1)."
+          },
+          "host": {
+            "type": "string",
+            "description": "Saved host name."
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Immutable session identifier."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Human-readable session name."
+                },
+                "agent": {
+                  "type": "string",
+                  "description": "Agent kind."
+                },
+                "cwd": {
+                  "type": "string",
+                  "description": "Working folder path."
+                },
+                "state": {
+                  "type": "string",
+                  "description": "Current session state."
+                },
+                "source": {
+                  "type": "string",
+                  "description": "How the session state was learned."
+                },
+                "since": {
+                  "type": "string",
+                  "description": "UTC timestamp when the current state began.",
+                  "format": "date-time"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Reason for the current state."
+                },
+                "exit_code": {
+                  "type": "integer",
+                  "description": "Exit code when the session program ended."
+                },
+                "signal": {
+                  "type": "string",
+                  "description": "Signal name that ended the program."
+                },
+                "oom_killed": {
+                  "type": "boolean",
+                  "description": "Whether the session hit its memory cap."
+                },
+                "created_at": {
+                  "type": "string",
+                  "description": "UTC timestamp when the session was created.",
+                  "format": "date-time"
+                },
+                "last_activity_at": {
+                  "type": "string",
+                  "description": "UTC timestamp of last activity.",
+                  "format": "date-time"
+                },
+                "last_attached_at": {
+                  "type": "string",
+                  "description": "UTC timestamp of last attach.",
+                  "format": "date-time"
+                },
+                "alive": {
+                  "type": "boolean",
+                  "description": "Whether the session process is alive."
+                },
+                "unit": {
+                  "type": "string",
+                  "description": "Systemd user unit name."
+                },
+                "memory_max": {
+                  "type": "integer",
+                  "description": "Configured memory cap in bytes."
+                },
+                "memory_current": {
+                  "type": "integer",
+                  "description": "Current memory usage in bytes."
+                },
+                "cpu_percent": {
+                  "type": "number",
+                  "description": "Live CPU usage percentage from the session's cgroup."
+                },
+                "cpus": {
+                  "type": "integer",
+                  "description": "Configured CPU quota cap."
+                },
+                "disk_max": {
+                  "type": "integer",
+                  "description": "Configured disk cap in bytes."
+                },
+                "seed_repos": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Seeded repository names."
+                },
+                "copies_pending": {
+                  "type": "boolean",
+                  "description": "Whether copies are pending."
+                },
+                "host_version": {
+                  "type": "string",
+                  "description": "Host helper version."
+                },
+                "cols": {
+                  "type": "integer",
+                  "description": "Terminal columns."
+                },
+                "rows": {
+                  "type": "integer",
+                  "description": "Terminal rows."
+                },
+                "full_screen": {
+                  "type": "boolean",
+                  "description": "Whether using the alternate screen."
+                },
+                "missing_secrets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Missing secrets at start."
+                },
+                "secrets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Requested secret names."
+                },
+                "bound_secrets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Gateway-bound secret names."
+                },
+                "exposed_secrets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Exposed secret names."
+                },
+                "ssh_keys": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Served SSH key names."
+                },
+                "ssh_connections": {
+                  "type": "integer",
+                  "description": "Number of open ssh-proxy editor connections."
+                },
+                "debug_until": {
+                  "type": "string",
+                  "description": "UTC timestamp when debug ends.",
+                  "format": "date-time"
+                },
+                "wall": {
+                  "type": "object",
+                  "properties": {
+                    "level": {
+                      "type": "string",
+                      "description": "Sandbox wall level: none, process, gvisor or microvm."
+                    },
+                    "next_level": {
+                      "type": "string",
+                      "description": "Wall level that takes effect at the next start when changed live."
+                    },
+                    "driver": {
+                      "type": "string",
+                      "description": "Wall driver name such as bwrap, runsc, chv, firecracker or none."
+                    },
+                    "version": {
+                      "type": "string",
+                      "description": "Driver version string when known."
+                    },
+                    "floor": {
+                      "type": "string",
+                      "description": "Host wall floor in effect."
+                    },
+                    "downgraded_from": {
+                      "type": "string",
+                      "description": "Original level or floor when started with --downgrade."
+                    },
+                    "preset": {
+                      "type": "string",
+                      "description": "Network preset: locked, balanced or open."
+                    },
+                    "package_managers": {
+                      "type": "string",
+                      "description": "Package manager guard mode: guarded, strict or off."
+                    },
+                    "min_release_age": {
+                      "type": "string",
+                      "description": "Minimum package release age gate such as 7d."
+                    },
+                    "image": {
+                      "type": "string",
+                      "description": "Session OCI image reference."
+                    },
+                    "image_digest": {
+                      "type": "string",
+                      "description": "Pinned session image digest."
+                    },
+                    "system": {
+                      "type": "string",
+                      "description": "MicroVM root filesystem mode: reset or keep."
+                    },
+                    "docker": {
+                      "type": "boolean",
+                      "description": "Whether dockerd is enabled inside the microvm."
+                    },
+                    "sudo": {
+                      "type": "boolean",
+                      "description": "Whether passwordless sudo is enabled inside the microvm."
+                    },
+                    "guest_home": {
+                      "type": "string",
+                      "description": "Home directory path inside the sandbox."
+                    },
+                    "workspace_guest": {
+                      "type": "string",
+                      "description": "Workspace mount path inside the sandbox."
+                    },
+                    "checkpoints": {
+                      "type": "integer",
+                      "description": "Maximum microvm disk checkpoints kept."
+                    },
+                    "checkpoints_paused": {
+                      "type": "string",
+                      "description": "Reason checkpoints are paused, such as low disk."
+                    },
+                    "checkpoints_off": {
+                      "type": "string",
+                      "description": "Reason checkpoints are off on this sandbox."
+                    },
+                    "memory_kept": {
+                      "type": "boolean",
+                      "description": "Whether a stopped microvm has a saved memory snapshot on disk."
+                    },
+                    "own_account": {
+                      "type": "boolean",
+                      "description": "Whether the sandbox VMM runs under a dedicated slot account."
+                    },
+                    "slot": {
+                      "type": "string",
+                      "description": "Dedicated slot account name when separate accounts are active."
+                    }
+                  },
+                  "description": "Sandbox wall metadata.",
+                  "required": [
+                    "level",
+                    "driver"
+                  ]
+                },
+                "layers_hash": {
+                  "type": "string",
+                  "description": "Policy layers SHA-256."
+                },
+                "lockdown": {
+                  "type": "boolean",
+                  "description": "Whether host-wide lockdown is active on this session."
+                },
+                "claimed": {
+                  "type": "boolean",
+                  "description": "Whether state came from inside the wall."
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  },
+                  "description": "Granted forwarding ports."
+                },
+                "usage": {
+                  "type": "object",
+                  "properties": {
+                    "total": {
+                      "type": "object",
+                      "properties": {
+                        "model": {
+                          "type": "string",
+                          "description": "Model identifier."
+                        },
+                        "input_tokens": {
+                          "type": "integer",
+                          "description": "Prompt input tokens."
+                        },
+                        "cache_creation_input_tokens": {
+                          "type": "integer",
+                          "description": "Cache creation input tokens."
+                        },
+                        "cache_read_input_tokens": {
+                          "type": "integer",
+                          "description": "Cache read input tokens."
+                        },
+                        "output_tokens": {
+                          "type": "integer",
+                          "description": "Generated output tokens."
+                        },
+                        "reasoning_tokens": {
+                          "type": "integer",
+                          "description": "Reasoning tokens."
+                        },
+                        "total_tokens": {
+                          "type": "integer",
+                          "description": "Total tokens counted."
+                        },
+                        "web_search_requests": {
+                          "type": "integer",
+                          "description": "Model web search requests."
+                        },
+                        "estimated": {
+                          "type": "boolean",
+                          "description": "Whether token counts were estimated."
+                        },
+                        "requests": {
+                          "type": "integer",
+                          "description": "Number of model API requests."
+                        },
+                        "estimated_requests": {
+                          "type": "integer",
+                          "description": "Number of requests with estimated counts."
+                        }
+                      },
+                      "description": "Cumulative token usage across all models."
+                    },
+                    "by_model": {
+                      "type": "object",
+                      "description": "Token usage keyed by model identifier.",
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "model": {
+                            "type": "string",
+                            "description": "Model identifier."
+                          },
+                          "input_tokens": {
+                            "type": "integer",
+                            "description": "Prompt input tokens."
+                          },
+                          "cache_creation_input_tokens": {
+                            "type": "integer",
+                            "description": "Cache creation input tokens."
+                          },
+                          "cache_read_input_tokens": {
+                            "type": "integer",
+                            "description": "Cache read input tokens."
+                          },
+                          "output_tokens": {
+                            "type": "integer",
+                            "description": "Generated output tokens."
+                          },
+                          "reasoning_tokens": {
+                            "type": "integer",
+                            "description": "Reasoning tokens."
+                          },
+                          "total_tokens": {
+                            "type": "integer",
+                            "description": "Total tokens counted."
+                          },
+                          "web_search_requests": {
+                            "type": "integer",
+                            "description": "Model web search requests."
+                          },
+                          "estimated": {
+                            "type": "boolean",
+                            "description": "Whether token counts were estimated."
+                          },
+                          "requests": {
+                            "type": "integer",
+                            "description": "Number of model API requests."
+                          },
+                          "estimated_requests": {
+                            "type": "integer",
+                            "description": "Number of requests with estimated counts."
+                          }
+                        }
+                      }
+                    },
+                    "budget": {
+                      "type": "integer",
+                      "description": "Configured token budget for the session."
+                    }
+                  },
+                  "description": "Model token usage and budget.",
+                  "required": [
+                    "total"
+                  ]
+                },
+                "sandbox_of": {
+                  "type": "string",
+                  "description": "Primary session ID when sharing a sandbox."
+                },
+                "fork_of": {
+                  "type": "string",
+                  "description": "Source session ID when created by fork."
+                },
+                "fork_of_name": {
+                  "type": "string",
+                  "description": "Source session display name at fork time."
+                },
+                "task": {
+                  "type": "string",
+                  "description": "Task note."
+                },
+                "max_run_seconds": {
+                  "type": "integer",
+                  "description": "Maximum unattended run duration in seconds."
+                },
+                "remove_on_exit": {
+                  "type": "boolean",
+                  "description": "Whether started with --rm."
+                },
+                "held": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Held network destinations."
+                },
+                "unknown": {
+                  "type": "string",
+                  "description": "Network unknown-destination action."
+                },
+                "profile": {
+                  "type": "string",
+                  "description": "Active policy profile."
+                },
+                "repo": {
+                  "type": "string",
+                  "description": "Associated repository origin."
+                },
+                "repo_sections": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Matched repository policy section names."
+                },
+                "notes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Start-time informational notes."
+                },
+                "left_on_laptop": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Private laptop files skipped when mirroring the workspace."
+                },
+                "placed_by": {
+                  "type": "string",
+                  "description": "How the host was chosen, such as auto."
+                },
+                "place_reason": {
+                  "type": "string",
+                  "description": "Why automatic placement chose this host."
+                },
+                "decoy_used": {
+                  "type": "boolean",
+                  "description": "Whether a decoy credential tripwire was triggered in this session."
+                },
+                "decoy_detail": {
+                  "type": "string",
+                  "description": "Detail of the triggered decoy credential tripwire."
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "agent",
+                "cwd",
+                "state",
+                "since",
+                "created_at",
+                "alive",
+                "host_version",
+                "cols",
+                "rows"
+              ]
+            },
+            "description": "Sessions reported by this host."
+          },
+          "error": {
+            "type": "string",
+            "description": "Error message when this host did not answer."
+          }
+        },
+        "required": [
+          "v",
+          "host",
+          "sessions"
+        ]
+      },
+      "description": "Per-host session lists and any per-host reachability errors."
+    }
+  },
+  "$id": "urn:schema:v1:api_sessions",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stdio API session list",
+  "description": "Per-host session lists returned by the experimental sessions.list JSON-RPC method and MCP sessions_list tool.",
+  "required": [
+    "v",
+    "hosts"
+  ]
+}

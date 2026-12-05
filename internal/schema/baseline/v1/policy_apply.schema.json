@@ -1,0 +1,149 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "dry_run": {
+      "type": "boolean",
+      "description": "Whether the command previewed without sending."
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Saved host name."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Immutable session identifier."
+          },
+          "session": {
+            "type": "string",
+            "description": "Human-readable session name."
+          },
+          "changed_layers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Policy layers whose settings changed."
+          },
+          "live_changes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Changes that apply immediately."
+          },
+          "next_start": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Changes that wait for the next start."
+          },
+          "merge_error": {
+            "type": "string",
+            "description": "Error evaluating or merging policy layers for this sandbox."
+          }
+        },
+        "required": [
+          "host",
+          "session_id",
+          "session"
+        ]
+      },
+      "description": "Running sandboxes whose local policy files differ."
+    },
+    "updated": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Saved host name."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Immutable session identifier."
+          },
+          "session": {
+            "type": "string",
+            "description": "Human-readable session name."
+          },
+          "layers_hash": {
+            "type": "string",
+            "description": "New SHA-256 hash of merged config layers."
+          },
+          "next_start": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Settings that will take effect at the next start."
+          }
+        },
+        "required": [
+          "host",
+          "session_id",
+          "session",
+          "layers_hash"
+        ]
+      },
+      "description": "Sandboxes updated by policy.replace."
+    },
+    "failed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Saved host name."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Immutable session identifier."
+          },
+          "session": {
+            "type": "string",
+            "description": "Human-readable session name."
+          },
+          "error": {
+            "type": "string",
+            "description": "Failure message."
+          }
+        },
+        "required": [
+          "host",
+          "session_id",
+          "session",
+          "error"
+        ]
+      },
+      "description": "Sandboxes whose policy.replace failed."
+    },
+    "unreached": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Hosts that could not be reached."
+    }
+  },
+  "$id": "urn:schema:v1:policy_apply",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Policy apply result",
+  "description": "Preview or live push of changed policy files to running sandboxes.",
+  "required": [
+    "v",
+    "changes"
+  ]
+}

@@ -29,7 +29,7 @@
           },
           "top_level": {
             "type": "string",
-            "description": "Top-level CLI encoding: object, array, array|object or array|stream."
+            "description": "Top-level CLI encoding: object, array, stream, array|object or array|stream."
           },
           "id": {
             "type": "string",
@@ -64,7 +64,7 @@
   "$id": "urn:schema:v1:schema_list",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Schema catalogue",
-  "description": "Index of all registered machine-readable output schemas.",
+  "description": "Index of all registered machine-readable output and exec-contract schemas.",
   "required": [
     "v",
     "schemas"

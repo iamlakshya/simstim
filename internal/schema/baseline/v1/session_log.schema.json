@@ -1,0 +1,42 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "time": {
+      "type": "string",
+      "description": "RFC 3339 timestamp of the log entry, when recorded."
+    },
+    "source": {
+      "type": "string",
+      "description": "Log source: holder, supervisor or setup."
+    },
+    "level": {
+      "type": "string",
+      "description": "Log level such as debug, info, warn or error."
+    },
+    "message": {
+      "type": "string",
+      "description": "Redacted log message text."
+    },
+    "fields": {
+      "type": "object",
+      "description": "Structured key-value details recorded with the log line.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "$id": "urn:schema:v1:session_log",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Session log entry",
+  "description": "One redacted host-side log entry from a session's holder, supervisor or setup log.",
+  "required": [
+    "v",
+    "source",
+    "message"
+  ]
+}

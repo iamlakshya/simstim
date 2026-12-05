@@ -38,6 +38,6 @@ These still work, and print a warning on stderr, until their end.
 
 | Old | New | Works until |
 | --- | --- | --- |
-| the Go keys of "host ls --json" | snake_case keys | v0.4.0 and 11 November 2027, whichever comes later |
+| the Go keys of "host ls --json" | snake_case keys | v0.4.0 and 5 December 2027, whichever comes later |
 
 Part of [`host`](host.md): add, create, list, test and remove hosts.

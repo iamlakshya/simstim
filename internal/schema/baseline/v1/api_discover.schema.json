@@ -1,0 +1,131 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "version": {
+      "type": "string",
+      "description": "Client release version."
+    },
+    "protocol": {
+      "type": "string",
+      "description": "Bridge wire protocol version."
+    },
+    "api_level": {
+      "type": "integer",
+      "description": "Current stdio API capability level."
+    },
+    "api_compatible": {
+      "type": "integer",
+      "description": "Lowest stdio API capability level still served."
+    },
+    "experimental": {
+      "type": "boolean",
+      "description": "True while the stdio API surface is experimental (decision 0068)."
+    },
+    "methods": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "JSON-RPC method name in noun.verb form."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Short plain-English summary of what the method does."
+          },
+          "tier": {
+            "type": "string",
+            "description": "Stability tier (stable or experimental)."
+          },
+          "experimental": {
+            "type": "boolean",
+            "description": "True while this method is experimental and may change between releases."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Operation kind: read, mutate or stream."
+          },
+          "params": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "snake_case parameter property name."
+                },
+                "type": {
+                  "type": "string",
+                  "description": "JSON Schema type label for this parameter."
+                },
+                "required": {
+                  "type": "boolean",
+                  "description": "True when the parameter must be provided."
+                },
+                "description": {
+                  "type": "string",
+                  "description": "Short plain-English parameter description."
+                }
+              },
+              "required": [
+                "name",
+                "type"
+              ]
+            },
+            "description": "Object parameters accepted by this method."
+          },
+          "result_schema": {
+            "type": "string",
+            "description": "Registered schema name of the JSON-RPC result object."
+          },
+          "result_schema_id": {
+            "type": "string",
+            "description": "Canonical JSON Schema $id URI of the result object."
+          },
+          "notifications": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Server notification method names this call may emit."
+          }
+        },
+        "required": [
+          "name",
+          "summary",
+          "tier",
+          "experimental",
+          "kind"
+        ]
+      },
+      "description": "Supported JSON-RPC methods and their contracts."
+    },
+    "schemas": {
+      "type": "object",
+      "description": "Registered public output schemas mapped to their version numbers.",
+      "additionalProperties": {
+        "type": "integer"
+      }
+    }
+  },
+  "$id": "urn:schema:v1:api_discover",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stdio API discovery",
+  "description": "Capabilities, methods and schema versions advertised by the experimental stdio JSON-RPC API.",
+  "required": [
+    "v",
+    "version",
+    "protocol",
+    "api_level",
+    "api_compatible",
+    "experimental",
+    "methods",
+    "schemas"
+  ]
+}

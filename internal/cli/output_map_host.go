@@ -9,7 +9,7 @@ import (
 )
 
 // legacyHostMachine preserves the deprecated Go-case Machine keys emitted by
-// `host ls --json` until v0.4.0 and 11 November 2027 without reflection.
+// `host ls --json` until v0.4.0 and 5 December 2027 without reflection.
 type legacyHostMachine struct {
 	Provider     string
 	ID           string
@@ -23,7 +23,7 @@ type legacyHostMachine struct {
 }
 
 // legacyHostProvider preserves the deprecated Go-case Provider keys emitted by
-// `host ls --json` until v0.4.0 and 11 November 2027.
+// `host ls --json` until v0.4.0 and 5 December 2027.
 type legacyHostProvider struct {
 	Script       string
 	WakeOnAttach bool

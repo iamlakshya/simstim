@@ -1,0 +1,99 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "subscription_id": {
+      "type": "string",
+      "description": "Subscription identifier returned by events.watch."
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "description": "Schema version number (1)."
+        },
+        "event": {
+          "type": "string",
+          "description": "Event kind such as state_changed, needs_input, turn_done or ended."
+        },
+        "host": {
+          "type": "string",
+          "description": "Saved host name."
+        },
+        "session": {
+          "type": "string",
+          "description": "Session identifier."
+        },
+        "name": {
+          "type": "string",
+          "description": "Session name."
+        },
+        "agent": {
+          "type": "string",
+          "description": "Agent kind."
+        },
+        "time": {
+          "type": "string",
+          "description": "UTC timestamp of the event.",
+          "format": "date-time"
+        },
+        "state": {
+          "type": "string",
+          "description": "New session state."
+        },
+        "prev": {
+          "type": "string",
+          "description": "Previous session state."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Reason code or summary."
+        },
+        "detail": {
+          "type": "string",
+          "description": "Extra event detail."
+        },
+        "exit_code": {
+          "type": "integer",
+          "description": "Program exit code."
+        },
+        "signal": {
+          "type": "string",
+          "description": "Terminating signal name."
+        },
+        "oom": {
+          "type": "boolean",
+          "description": "True when the memory cap stopped the process."
+        },
+        "turn_ms": {
+          "type": "integer",
+          "description": "Completed agent turn duration in milliseconds."
+        },
+        "target": {
+          "type": "string",
+          "description": "Network or door target."
+        }
+      },
+      "description": "Session or sandbox event payload (event schema).",
+      "required": [
+        "v",
+        "event",
+        "time"
+      ]
+    }
+  },
+  "$id": "urn:schema:v1:api_event",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stdio API event notification",
+  "description": "Live session or sandbox event notification emitted for an active events.watch subscription.",
+  "required": [
+    "v",
+    "subscription_id",
+    "event"
+  ]
+}

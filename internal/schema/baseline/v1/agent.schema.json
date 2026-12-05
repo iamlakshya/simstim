@@ -566,6 +566,28 @@
         }
       },
       "description": "Non-secret laptop settings mirrored into sandboxes."
+    },
+    "conversations": {
+      "type": "object",
+      "properties": {
+        "dir": {
+          "type": "string",
+          "description": "Home-relative directory holding conversation state."
+        },
+        "layout": {
+          "type": "string",
+          "description": "Per-project selection layout: slug_dir or jsonl_cwd."
+        },
+        "file_suffix": {
+          "type": "string",
+          "description": "Optional filename suffix filter."
+        }
+      },
+      "description": "Per-project conversation storage carried by run --continue and pull.",
+      "required": [
+        "dir",
+        "layout"
+      ]
     }
   },
   "$id": "urn:schema:v1:agent",

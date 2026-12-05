@@ -1,0 +1,78 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "const": 1
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "current_version": {
+      "type": "string"
+    },
+    "target_version": {
+      "type": "string"
+    },
+    "target_tag": {
+      "type": "string"
+    },
+    "action": {
+      "type": "string"
+    },
+    "binary_path": {
+      "type": "string"
+    },
+    "managed_by": {
+      "type": "string"
+    },
+    "helper": {
+      "type": "string"
+    },
+    "verified": {
+      "type": "boolean"
+    },
+    "hosts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "string"
+          },
+          "wanted": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "status"
+        ]
+      }
+    }
+  },
+  "$id": "urn:schema:v1:upgrade",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Upgrade result",
+  "description": "Client release upgrade outcome and saved-host helper status returned by upgrade --json.",
+  "required": [
+    "v",
+    "current_version",
+    "target_version",
+    "target_tag",
+    "action",
+    "hosts"
+  ]
+}

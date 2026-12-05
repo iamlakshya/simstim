@@ -17,6 +17,167 @@
     "round_trip_ms": {
       "type": "integer",
       "description": "Bridge round-trip time in milliseconds."
+    },
+    "path": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "Route kind such as direct, jump, proxy_command, tailnet or machine provider."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Human-readable summary of the resolved link path."
+        },
+        "hostname": {
+          "type": "string",
+          "description": "Resolved SSH destination host name or address."
+        },
+        "proxy_jump": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Ordered ProxyJump hops when kind is jump."
+        },
+        "proxy_tool": {
+          "type": "string",
+          "description": "Recognised ProxyCommand tool such as iap, ssm, cloudflared or tailscale."
+        },
+        "proxy_bin": {
+          "type": "string",
+          "description": "Base executable name of the ProxyCommand."
+        },
+        "tailscale": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "description": "Tailscale peer mode: direct, relayed or unknown."
+            },
+            "relay": {
+              "type": "string",
+              "description": "DERP relay code when relayed."
+            },
+            "peer": {
+              "type": "string",
+              "description": "Matched Tailscale peer DNS or host name."
+            }
+          },
+          "description": "Tailscale direct vs relayed peer details when available.",
+          "required": [
+            "mode"
+          ]
+        }
+      },
+      "description": "Resolved SSH or machine transport path.",
+      "required": [
+        "kind",
+        "summary"
+      ]
+    },
+    "samples": {
+      "type": "object",
+      "properties": {
+        "sent": {
+          "type": "integer",
+          "description": "Number of bridge pings sent."
+        },
+        "received": {
+          "type": "integer",
+          "description": "Number of bridge pings answered."
+        },
+        "lost": {
+          "type": "integer",
+          "description": "Number of bridge pings that timed out or failed."
+        },
+        "loss_percent": {
+          "type": "number",
+          "description": "Percentage of lost pings."
+        },
+        "min_ms": {
+          "type": "integer",
+          "description": "Minimum round-trip time in milliseconds."
+        },
+        "median_ms": {
+          "type": "integer",
+          "description": "Median round-trip time in milliseconds."
+        },
+        "p95_ms": {
+          "type": "integer",
+          "description": "95th percentile round-trip time in milliseconds."
+        },
+        "max_ms": {
+          "type": "integer",
+          "description": "Maximum round-trip time in milliseconds."
+        },
+        "jitter_ms": {
+          "type": "integer",
+          "description": "Tail jitter (p95 minus median) in milliseconds."
+        }
+      },
+      "description": "Multi-ping latency and loss summary when --samples is used.",
+      "required": [
+        "sent",
+        "received",
+        "lost",
+        "loss_percent",
+        "min_ms",
+        "median_ms",
+        "p95_ms",
+        "max_ms",
+        "jitter_ms"
+      ]
+    },
+    "upload": {
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "description": "Number of non-compressible bytes uploaded."
+        },
+        "duration_ms": {
+          "type": "integer",
+          "description": "Upload duration in milliseconds."
+        },
+        "mbps": {
+          "type": "number",
+          "description": "Measured upload throughput in megabits per second."
+        },
+        "mib_per_sec": {
+          "type": "number",
+          "description": "Measured upload throughput in mebibytes per second."
+        }
+      },
+      "description": "Timed upload throughput when --speed is used.",
+      "required": [
+        "bytes",
+        "duration_ms",
+        "mbps",
+        "mib_per_sec"
+      ]
+    },
+    "verdict": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "description": "Overall link status: good, warn or poor."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Short summary of link quality."
+        },
+        "try": {
+          "type": "string",
+          "description": "Suggested next step when something is wrong."
+        }
+      },
+      "description": "Prioritised link health verdict and optional next step.",
+      "required": [
+        "status",
+        "summary"
+      ]
     }
   },
   "$id": "urn:schema:v1:host_test",

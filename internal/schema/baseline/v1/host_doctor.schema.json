@@ -62,6 +62,10 @@
       "items": {
         "type": "object",
         "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable check identifier."
+          },
           "name": {
             "type": "string",
             "description": "Short check name."
@@ -545,6 +549,67 @@
         ]
       },
       "description": "Host kernel advisory evaluations."
+    },
+    "host_time": {
+      "type": "string",
+      "description": "Host UTC clock when the report was generated.",
+      "format": "date-time"
+    },
+    "drain": {
+      "type": "object",
+      "properties": {
+        "draining": {
+          "type": "boolean",
+          "description": "Whether the host is draining new sandboxes."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Reason the host is draining."
+        },
+        "since": {
+          "type": "string",
+          "description": "UTC timestamp when draining started.",
+          "format": "date-time"
+        }
+      },
+      "description": "Host drain state when draining.",
+      "required": [
+        "draining"
+      ]
+    },
+    "health": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable health item identifier."
+          },
+          "severity": {
+            "type": "string",
+            "description": "Health severity: ok, warn or blocks_new."
+          },
+          "text": {
+            "type": "string",
+            "description": "Human-readable health description."
+          },
+          "try": {
+            "type": "string",
+            "description": "Suggested next step to resolve the issue."
+          },
+          "level": {
+            "type": "string",
+            "description": "Optional wall level blocked by this item."
+          }
+        },
+        "required": [
+          "id",
+          "severity",
+          "text"
+        ]
+      },
+      "description": "Structured host health items."
     },
     "fixes": {
       "type": "array",

@@ -1,0 +1,76 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "terminal": {
+      "type": "string",
+      "description": "Detected terminal name and version from XTVERSION or TERM_PROGRAM."
+    },
+    "xtversion": {
+      "type": "boolean",
+      "description": "Whether the terminal answered XTVERSION."
+    },
+    "advisories": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Known terminal security advisory IDs matching XTVERSION."
+    },
+    "term": {
+      "type": "string",
+      "description": "Value of the TERM environment variable."
+    },
+    "colorterm": {
+      "type": "string",
+      "description": "Value of the COLORTERM environment variable."
+    },
+    "background": {
+      "type": "string",
+      "description": "Detected terminal background colour in rgb:... form."
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable capability identifier."
+          },
+          "name": {
+            "type": "string",
+            "description": "Human-readable capability name."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the capability is supported."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Capability detail or detected value."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "ok"
+        ]
+      },
+      "description": "Individual terminal capability probe results."
+    }
+  },
+  "$id": "urn:schema:v1:doctor_terminal",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Terminal capability probe",
+  "description": "Probed terminal capabilities, XTVERSION identity and advisory matches.",
+  "required": [
+    "v",
+    "xtversion",
+    "capabilities"
+  ]
+}

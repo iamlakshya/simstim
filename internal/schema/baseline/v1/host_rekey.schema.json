@@ -1,0 +1,51 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "replaced": {
+      "type": "boolean",
+      "description": "Whether the pinned SSH host key was replaced."
+    },
+    "old_fingerprints": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Previously pinned SSH host key SHA-256 fingerprints."
+    },
+    "new_fingerprints": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Newly pinned SSH host key SHA-256 fingerprints."
+    },
+    "trusted": {
+      "type": "boolean",
+      "description": "Host trust setting after rekeying."
+    },
+    "reset_trusted": {
+      "type": "boolean",
+      "description": "Whether rekeying reset a previously trusted host to untrusted."
+    }
+  },
+  "$id": "urn:schema:v1:host_rekey",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host rekey result",
+  "description": "Old and new SSH host key fingerprints and trust state after replacing a pinned host key.",
+  "required": [
+    "v",
+    "host",
+    "replaced",
+    "new_fingerprints",
+    "trusted"
+  ]
+}
