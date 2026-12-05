@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"os"
@@ -189,27 +190,36 @@ func TestPathPluginWaitDelayGracefulInterruptAndPreStartCancel(t *testing.T) {
 		t.Skip("POSIX shell plugin test")
 	}
 	pluginDir := t.TempDir()
-	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	pidDir := t.TempDir()
+	pidFile := filepath.Join(pidDir, "child.pid")
+	gracefulPidFile := filepath.Join(pidDir, "graceful.pid")
 	sigMarker := filepath.Join(t.TempDir(), "sigint.txt")
 
 	installTestPlugin(t, pluginDir, brand.Name+"-pipechild", `sleep 30 & echo $! > "`+pidFile+`"; echo ok; exit 0`)
-	installTestPlugin(t, pluginDir, brand.Name+"-graceful", `trap 'echo caught > "`+sigMarker+`"; exit 130' INT; echo ready; while :; do sleep 0.05; done`)
+	// Background sleep + wait lets /bin/sh interrupt immediately on SIGINT
+	// instead of deferring the trap until a foreground sleep finishes (POSIX 2.11).
+	installTestPlugin(t, pluginDir, brand.Name+"-graceful",
+		`sleep 30 </dev/null >/dev/null 2>&1 & pid=$!; echo "$pid" > "`+gracefulPidFile+`"; `+
+			`trap 'kill "$pid" 2>/dev/null || true; echo caught > "`+sigMarker+`"; exit 130' INT; `+
+			`echo ready; wait "$pid"`)
 	t.Setenv("PATH", pluginDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Cleanup(func() {
-		if b, err := os.ReadFile(pidFile); err == nil {
-			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 0 {
-				if proc, err := os.FindProcess(pid); err == nil {
-					_ = proc.Kill()
+		for _, pf := range []string{pidFile, gracefulPidFile} {
+			if b, err := os.ReadFile(pf); err == nil {
+				if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 0 {
+					if proc, err := os.FindProcess(pid); err == nil {
+						_ = proc.Kill()
+					}
 				}
 			}
 		}
 	})
 
 	origDelay := pluginWaitDelay
-	pluginWaitDelay = 80 * time.Millisecond
 	t.Cleanup(func() { pluginWaitDelay = origDelay })
 
 	// 1. Plugin exiting 0 with a pipe-holding grandchild must return 0 once WaitDelay elapses.
+	pluginWaitDelay = 80 * time.Millisecond
 	var out, errOut bytes.Buffer
 	code, matched := tryRunPlugin(context.Background(), Root(), []string{"pipechild"}, &IOStreams{
 		In:     strings.NewReader(""),
@@ -221,6 +231,9 @@ func TestPathPluginWaitDelayGracefulInterruptAndPreStartCancel(t *testing.T) {
 	}
 
 	// 2. Cancelling ctx sends os.Interrupt (not immediate SIGKILL) so plugin can trap INT and exit 130.
+	// Restore the real production WaitDelay (2s) so slow runners do not escalate
+	// to SIGKILL (137) while the shell executes its INT trap.
+	pluginWaitDelay = origDelay
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +242,11 @@ func TestPathPluginWaitDelayGracefulInterruptAndPreStartCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	gracefulRoot := Root()
-	done := make(chan int, 1)
+	type gracefulRes struct {
+		code   int
+		errOut string
+	}
+	done := make(chan gracefulRes, 1)
 	go func() {
 		var gErr bytes.Buffer
 		c, _ := tryRunPlugin(ctx, gracefulRoot, []string{"graceful"}, &IOStreams{
@@ -238,15 +255,16 @@ func TestPathPluginWaitDelayGracefulInterruptAndPreStartCancel(t *testing.T) {
 			ErrOut: &gErr,
 		})
 		_ = pw.Close()
-		done <- c
+		done <- gracefulRes{code: c, errOut: gErr.String()}
 	}()
-	buf := make([]byte, 32)
-	if _, err := pr.Read(buf); err != nil {
-		t.Fatalf("wait ready: %v", err)
+	readyLine, err := bufio.NewReader(pr).ReadString('\n')
+	if err != nil || strings.TrimSpace(readyLine) != "ready" {
+		t.Fatalf("wait ready = (%q, %v), want ready", readyLine, err)
 	}
 	cancel()
-	if got := <-done; got != 130 {
-		t.Fatalf("graceful interrupt exit code = %d, want 130", got)
+	res := <-done
+	if res.code != 130 {
+		t.Fatalf("graceful interrupt exit code = %d, want 130 (stderr=%q)", res.code, res.errOut)
 	}
 	if b, err := os.ReadFile(sigMarker); err != nil || strings.TrimSpace(string(b)) != "caught" {
 		t.Fatalf("SIGINT trap marker = (%q, %v), want caught", string(b), err)
