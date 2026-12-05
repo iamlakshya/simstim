@@ -5,15 +5,18 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall/microvm/vminstall"
 	"github.com/iamlakshya/simstim/internal/wall/procrun"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 const maxSupplyDownloadBytes = 256 << 20 // 256 MiB cap for archives and source tarballs
@@ -245,4 +248,121 @@ func downloadVerifiedToTemp(ctx context.Context, hc *http.Client, dir string, pi
 		return "", fmt.Errorf("supply: %w", err)
 	}
 	return tmpPath, nil
+}
+
+type upstreamSizeCheck struct {
+	Label         string
+	URL           string
+	WantSize      int64
+	RequireLength bool
+}
+
+var gvisorPinForVerify = wallpins.GVisorForArch
+
+func collectUpstreamSizeChecks(lock supply.Lock) ([]upstreamSizeCheck, error) {
+	checks := make([]upstreamSizeCheck, 0, 16)
+	for _, arch := range []string{"amd64", "arm64"} {
+		ka, err := lock.Kernel.Arch(arch)
+		if err != nil {
+			return nil, err
+		}
+		checks = append(checks, upstreamSizeCheck{
+			Label:         "kernel/" + arch,
+			URL:           ka.URL,
+			WantSize:      ka.ArchiveSize,
+			RequireLength: true,
+		})
+		for _, v := range lock.VMMs {
+			binPin, remPin, err := v.BinaryFor(arch)
+			if err != nil {
+				return nil, err
+			}
+			wantSize := binPin.Size
+			if binPin.IsArchive() {
+				wantSize = binPin.ArchiveSize
+			}
+			checks = append(checks, upstreamSizeCheck{
+				Label:         v.Name + "/" + arch,
+				URL:           binPin.URL,
+				WantSize:      wantSize,
+				RequireLength: true,
+			})
+			if !remPin.IsEmpty() {
+				checks = append(checks, upstreamSizeCheck{
+					Label:         v.Name + "-remote/" + arch,
+					URL:           remPin.URL,
+					WantSize:      remPin.Size,
+					RequireLength: true,
+				})
+			}
+		}
+		gp, err := gvisorPinForVerify(arch)
+		if err != nil {
+			return nil, err
+		}
+		checks = append(checks, upstreamSizeCheck{
+			Label:         "gvisor/" + arch,
+			URL:           gp.TarballURL,
+			WantSize:      gp.TarballSize,
+			RequireLength: true,
+		})
+	}
+	// Source archives: GitHub release tag archives omit Content-Length on HEAD,
+	// so verify them whenever upstream reports Content-Length.
+	checks = append(checks,
+		upstreamSizeCheck{Label: "erofs-utils/source", URL: lock.ErofsUtils.URL, WantSize: lock.ErofsUtils.Size},
+		upstreamSizeCheck{Label: "kernel/source", URL: lock.Kernel.SourceTarball.URL, WantSize: lock.Kernel.SourceTarball.Size},
+	)
+	for _, v := range lock.VMMs {
+		checks = append(checks, upstreamSizeCheck{
+			Label:    v.Name + "/source",
+			URL:      v.Source.URL,
+			WantSize: v.Source.Size,
+		})
+	}
+	return checks, nil
+}
+
+func verifyLockUpstreamSizes(ctx context.Context, lock supply.Lock) (int, error) {
+	checks, err := collectUpstreamSizeChecks(lock)
+	if err != nil {
+		return 0, err
+	}
+	hc := supplyHTTPClient()
+	verified := 0
+	for _, item := range checks {
+		if err := verifyOneUpstreamSize(ctx, hc, item); err != nil {
+			return verified, err
+		}
+		verified++
+	}
+	return verified, nil
+}
+
+func verifyOneUpstreamSize(ctx context.Context, hc *http.Client, item upstreamSizeCheck) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, item.URL, nil)
+	if err != nil {
+		return fmt.Errorf("supply: build HEAD request for %s: %w. Try: check the URL in guest/supply.lock and internal/wallpins", item.Label, err)
+	}
+	req.Header.Set("User-Agent", brand.Name+"-supply-check")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("supply: HEAD %s (%s): %w. Try: check network access and re-run check-lock --verify-upstream", item.Label, item.URL, err)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("supply: HEAD %s returned HTTP %d (%s). Try: check that the pinned release asset still exists", item.Label, resp.StatusCode, item.URL)
+	}
+	if resp.ContentLength < 0 {
+		if item.RequireLength {
+			return fmt.Errorf("supply: HEAD %s omitted Content-Length (%s). Try: download the asset and verify both size and SHA-256", item.Label, item.URL)
+		}
+		return nil
+	}
+	if resp.ContentLength != item.WantSize {
+		return fmt.Errorf("supply: %s size mismatch: upstream Content-Length is %d bytes, pin has %d bytes (%s). Try: download the upstream asset, confirm its SHA-256 matches the pin, and update guest/supply.lock and internal/wallpins",
+			item.Label, resp.ContentLength, item.WantSize, item.URL)
+	}
+	return nil
 }

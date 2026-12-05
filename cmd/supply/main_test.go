@@ -13,12 +13,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 func shaHex(b []byte) string {
@@ -31,6 +33,191 @@ func TestCheckLockCommand(t *testing.T) {
 	if err := run(context.Background(), []string{"check-lock", "--lock", lockPath}); err != nil {
 		t.Fatalf("check-lock on repo lock failed: %v", err)
 	}
+
+	lock, err := supply.LoadLock(lockPath)
+	if err != nil {
+		t.Fatalf("LoadLock: %v", err)
+	}
+	checks, err := collectUpstreamSizeChecks(lock)
+	if err != nil {
+		t.Fatalf("collectUpstreamSizeChecks: %v", err)
+	}
+	wantLabels := map[string]bool{
+		"kernel/amd64":                  false,
+		"kernel/arm64":                  false,
+		"cloud-hypervisor/amd64":        false,
+		"cloud-hypervisor/arm64":        false,
+		"cloud-hypervisor-remote/amd64": false,
+		"cloud-hypervisor-remote/arm64": false,
+		"firecracker/amd64":             false,
+		"firecracker/arm64":             false,
+		"gvisor/amd64":                  false,
+		"gvisor/arm64":                  false,
+	}
+	for _, c := range checks {
+		if _, ok := wantLabels[c.Label]; ok {
+			wantLabels[c.Label] = true
+		}
+	}
+	for label, seen := range wantLabels {
+		if !seen {
+			t.Errorf("collectUpstreamSizeChecks missing %s", label)
+		}
+	}
+
+	t.Run("verify-upstream catches arm64 archive_size mismatch and passes when matching", func(t *testing.T) {
+		sizes := map[string]int64{
+			"/erofs.tgz":      100,
+			"/linux.tar.xz":   200,
+			"/kata-amd64.zst": 300,
+			"/kata-arm64.zst": 310,
+			"/chv-amd64":      400,
+			"/chv-arm64":      410,
+			"/rem-amd64":      420,
+			"/rem-arm64":      430,
+			"/chv-src.tar.xz": 440,
+			"/fc-amd64.tgz":   7606252,
+			"/fc-arm64.tgz":   7438783,
+			"/fc-src.tgz":     -1, // GitHub archive omits Content-Length on HEAD
+			"/gv-amd64.tbz2":  500,
+			"/gv-arm64.tbz2":  510,
+		}
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodHead {
+				http.Error(w, "expected HEAD", http.StatusMethodNotAllowed)
+				return
+			}
+			sz, ok := sizes[r.URL.Path]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			if sz >= 0 {
+				w.Header().Set("Content-Length", strconv.FormatInt(sz, 10))
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		oldHTTP := supplyHTTPClient
+		supplyHTTPClient = srv.Client
+		t.Cleanup(func() { supplyHTTPClient = oldHTTP })
+
+		oldGVisor := gvisorPinForVerify
+		gvisorPinForVerify = func(arch string) (wallpins.GVisorPin, error) {
+			switch arch {
+			case "amd64":
+				return wallpins.GVisorPin{Arch: "amd64", TarballURL: srv.URL + "/gv-amd64.tbz2", TarballSize: 500}, nil
+			case "arm64":
+				return wallpins.GVisorPin{Arch: "arm64", TarballURL: srv.URL + "/gv-arm64.tbz2", TarballSize: 510}, nil
+			default:
+				return wallpins.GVisorPin{}, fmt.Errorf("unexpected arch %q", arch)
+			}
+		}
+		t.Cleanup(func() { gvisorPinForVerify = oldGVisor })
+
+		makeLock := func(fcArm64ArchiveSize int64) string {
+			t.Helper()
+			h64 := strings.Repeat("a", 64)
+			c40 := strings.Repeat("b", 40)
+			body := fmt.Sprintf(`version = 1
+[[pin]]
+name = "cloud-hypervisor"
+repo = "cloud-hypervisor/cloud-hypervisor"
+ref = "v55.0"
+commit = %q
+watch = "github"
+tag = "v{version}"
+[[pin]]
+name = "firecracker"
+repo = "firecracker-microvm/firecracker"
+ref = "v1.18.0"
+commit = %q
+watch = "github"
+tag = "v{version}"
+[[pin]]
+name = "kata-kernel"
+repo = "kata-containers/kata-containers"
+ref = "4.4.0"
+commit = %q
+watch = "github"
+tag = "{version}"
+[[pin]]
+name = "erofs-utils"
+repo = "erofs/erofs-utils"
+ref = "v1.9.4"
+commit = %q
+watch = "github"
+tag = "v{version}"
+[builder]
+image = "docker.io/library/debian@sha256:%s"
+[erofs_utils]
+version = "1.9.4"
+licence = "MIT"
+url = "%s/erofs.tgz"
+sha256 = %q
+size = 100
+[kernel]
+source = "kata-containers"
+kata_version = "4.4.0"
+version = "6.18.62"
+licence = "GPL-2.0-only"
+archive_member = "./vmlinux"
+config_member = "./config"
+source_tarball = { url = "%s/linux.tar.xz", sha256 = %q, size = 200 }
+amd64 = { url = "%s/kata-amd64.zst", archive_sha256 = %q, archive_size = 300, sha256 = %q, size = 10, config_sha256 = %q, config_size = 10 }
+arm64 = { url = "%s/kata-arm64.zst", archive_sha256 = %q, archive_size = 310, sha256 = %q, size = 10, config_sha256 = %q, config_size = 10 }
+[[vmm]]
+name = "cloud-hypervisor"
+version = "55.0"
+advisory_floor = "52.0"
+licence = "Apache-2.0"
+host_kernel = ">=6.8"
+amd64 = { url = "%s/chv-amd64", sha256 = %q, size = 400 }
+arm64 = { url = "%s/chv-arm64", sha256 = %q, size = 410 }
+remote_amd64 = { url = "%s/rem-amd64", sha256 = %q, size = 420 }
+remote_arm64 = { url = "%s/rem-arm64", sha256 = %q, size = 430 }
+source = { url = "%s/chv-src.tar.xz", sha256 = %q, size = 440 }
+[[vmm]]
+name = "firecracker"
+version = "1.18.0"
+advisory_floor = "1.17.0"
+licence = "Apache-2.0"
+host_kernel = "5.10,6.1,6.18"
+amd64 = { url = "%s/fc-amd64.tgz", archive_sha256 = %q, archive_size = 7606252, archive_member = "fc", sha256 = %q, size = 3921872 }
+arm64 = { url = "%s/fc-arm64.tgz", archive_sha256 = %q, archive_size = %d, archive_member = "fc", sha256 = %q, size = 3623592 }
+source = { url = "%s/fc-src.tgz", sha256 = %q, size = 11631021 }
+`, c40, c40, c40, c40, h64,
+				srv.URL, h64,
+				srv.URL, h64,
+				srv.URL, h64, h64, h64,
+				srv.URL, h64, h64, h64,
+				srv.URL, h64,
+				srv.URL, h64,
+				srv.URL, h64,
+				srv.URL, h64,
+				srv.URL, h64,
+				srv.URL, h64, h64,
+				srv.URL, h64, fcArm64ArchiveSize, h64,
+				srv.URL, h64)
+			p := filepath.Join(t.TempDir(), "supply.lock")
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}
+
+		if err := run(context.Background(), []string{"check-lock", "--lock", makeLock(7438783), "--verify-upstream"}); err != nil {
+			t.Fatalf("check-lock --verify-upstream matching sizes failed: %v", err)
+		}
+
+		err := run(context.Background(), []string{"check-lock", "--lock", makeLock(7438383), "--verify-upstream"})
+		if err == nil || !strings.Contains(err.Error(), "firecracker/arm64") ||
+			!strings.Contains(err.Error(), "7438783") || !strings.Contains(err.Error(), "7438383") ||
+			!strings.Contains(err.Error(), "Try:") {
+			t.Fatalf("check-lock --verify-upstream mismatch = %v, want firecracker/arm64 7438783 vs 7438383 with Try:", err)
+		}
+	})
 }
 
 func TestFetchKernelMirrorVMMBuildToolsAndManifest(t *testing.T) {

@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +15,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -265,5 +269,61 @@ func TestEnsureRuntimeMemberArchiveAndRepairModes(t *testing.T) {
 	// Verify extracted firecracker binary was cached on the laptop.
 	if cached, err := os.ReadFile(filepath.Join(RuntimeCacheDir(), runtimeTestSHA(fcBytes))); err != nil || !bytes.Equal(cached, fcBytes) {
 		t.Fatalf("laptop cached extracted firecracker mismatch: len=%d err=%v", len(cached), err)
+	}
+}
+
+func TestDefaultRuntimeManifestUpstreamSizes(t *testing.T) {
+	mode := os.Getenv("VERIFY_UPSTREAM_PINS")
+	if mode == "" {
+		t.Skip("set VERIFY_UPSTREAM_PINS=1 (HEAD) or VERIFY_UPSTREAM_PINS=full (GET + SHA-256) to verify live upstream runtime assets")
+	}
+	hc := &http.Client{Timeout: 3 * time.Minute}
+	m := DefaultRuntimeManifest()
+	for _, arch := range []string{"amd64", "arm64"} {
+		for _, it := range m.ItemsForArch(arch) {
+			wantSize := it.Size
+			wantSHA := it.SHA256
+			if it.IsMemberArchive() {
+				wantSize = it.ArchiveSize
+				wantSHA = it.ArchiveSHA256
+			}
+			method := http.MethodHead
+			if mode == "full" {
+				method = http.MethodGet
+			}
+			req, err := http.NewRequestWithContext(context.Background(), method, it.URL, nil)
+			if err != nil {
+				t.Fatalf("%s/%s request: %v", arch, it.Name, err)
+			}
+			resp, err := hc.Do(req)
+			if err != nil {
+				t.Fatalf("%s/%s %s %s: %v", arch, it.Name, method, it.URL, err)
+			}
+			if resp.StatusCode != http.StatusOK {
+				_ = resp.Body.Close()
+				t.Fatalf("%s/%s %s %s: HTTP %d", arch, it.Name, method, it.URL, resp.StatusCode)
+			}
+			if resp.ContentLength != wantSize {
+				_ = resp.Body.Close()
+				t.Errorf("%s/%s Content-Length = %d, manifest has %d (%s)", arch, it.Name, resp.ContentLength, wantSize, it.URL)
+				continue
+			}
+			if mode == "full" {
+				h := sha256.New()
+				n, err := io.Copy(h, resp.Body)
+				_ = resp.Body.Close()
+				if err != nil {
+					t.Fatalf("%s/%s read body: %v", arch, it.Name, err)
+				}
+				if n != wantSize {
+					t.Errorf("%s/%s downloaded %d bytes, manifest has %d", arch, it.Name, n, wantSize)
+				}
+				if gotSHA := hex.EncodeToString(h.Sum(nil)); gotSHA != wantSHA {
+					t.Errorf("%s/%s SHA-256 = %s, manifest has %s", arch, it.Name, gotSHA, wantSHA)
+				}
+			} else {
+				_ = resp.Body.Close()
+			}
+		}
 	}
 }

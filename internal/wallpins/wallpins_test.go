@@ -32,7 +32,7 @@ func TestPinLookupsAndImmutability(t *testing.T) {
 		}
 		if cp.Arch != arch || !isSHA256Hex(cp.VMM.SHA256) || !isSHA256Hex(cp.CHRemote.SHA256) ||
 			!isSHA256Hex(cp.Kernel.Archive.SHA256) || !isSHA256Hex(cp.Kernel.KernelSHA256) ||
-			cp.VMM.Size <= 0 || cp.CHRemote.Size <= 0 || cp.Kernel.KernelSize <= 0 {
+			cp.VMM.Size <= 0 || cp.CHRemote.Size <= 0 || cp.Kernel.Archive.Size <= 0 || cp.Kernel.KernelSize <= 0 {
 			t.Fatalf("CHVForArch(%s) returned malformed pin: %+v", arch, cp)
 		}
 
@@ -41,7 +41,7 @@ func TestPinLookupsAndImmutability(t *testing.T) {
 			t.Fatalf("FirecrackerForArch(%s): %v", arch, err)
 		}
 		if fp.Arch != arch || !isSHA256Hex(fp.VMM.SHA256) || !isSHA256Hex(fp.VMM.ArchiveSHA256) ||
-			fp.VMM.Size <= 0 || fp.Kernel != cp.Kernel {
+			fp.VMM.ArchiveSize <= 0 || fp.VMM.Size <= 0 || fp.Kernel != cp.Kernel {
 			t.Fatalf("FirecrackerForArch(%s) returned malformed or divergent pin: %+v", arch, fp)
 		}
 
@@ -190,6 +190,29 @@ func TestWallpinsMatchSupplyLock(t *testing.T) {
 	if lock.Kernel.KataVersion != CHVKataVersion || lock.Kernel.Version != CHVKernelVersion ||
 		lock.Kernel.ArchiveMember != kataKernelFile || lock.Kernel.ConfigMember != kataConfigFile {
 		t.Errorf("kernel metadata mismatch against supply.lock: %+v", lock.Kernel)
+	}
+	for _, tc := range []struct {
+		arch string
+		want struct {
+			URL           string `toml:"url"`
+			ArchiveSHA256 string `toml:"archive_sha256"`
+			ArchiveSize   int64  `toml:"archive_size"`
+			SHA256        string `toml:"sha256"`
+			Size          int64  `toml:"size"`
+			ConfigSHA256  string `toml:"config_sha256"`
+			ConfigSize    int64  `toml:"config_size"`
+		}
+	}{
+		{"amd64", lock.Kernel.AMD64},
+		{"arm64", lock.Kernel.ARM64},
+	} {
+		cp, _ := CHVForArch(tc.arch)
+		k := cp.Kernel
+		if k.Archive.URL != tc.want.URL || k.Archive.SHA256 != tc.want.ArchiveSHA256 || k.Archive.Size != tc.want.ArchiveSize ||
+			k.KernelSHA256 != tc.want.SHA256 || k.KernelSize != tc.want.Size ||
+			k.ConfigSHA256 != tc.want.ConfigSHA256 || k.ConfigSize != tc.want.ConfigSize {
+			t.Errorf("kernel %s pins diverged from supply.lock", tc.arch)
+		}
 	}
 	if !CHVHostKernelSupported(6, 8) || !CHVHostKernelSupported(7, 0) || CHVHostKernelSupported(6, 7) {
 		t.Errorf("CHVHostKernelSupported disagrees with CHVMinHostKernel=%s", CHVMinHostKernel())

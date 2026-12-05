@@ -17,6 +17,7 @@ on:
     paths:
       - vt/build.zig.zon
       - guest/supply.lock
+      - internal/wallpins/**
       - internal/agents/releases.toml
       - scripts/pins-watch.py
       - scripts/pinswatch/**
@@ -48,6 +49,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # for the rate limit: it reads public data only
         run: python3 scripts/pins-watch.py
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check pinned upstream asset sizes across amd64 and arm64
+        run: go run ./cmd/supply check-lock --lock guest/supply.lock --verify-upstream
 
   govulncheck:
     # Known vulnerabilities in the Go toolchain of go.mod and the modules, at

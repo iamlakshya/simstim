@@ -52,7 +52,7 @@ var firecrackerPins = map[string]FirecrackerArchPins{
 		VMM: ArchiveBinaryPin{
 			URL:           fcReleaseBase + "aarch64.tgz",
 			ArchiveSHA256: "2a6130ff0338901ff9d7fbd73ce046c6b1c6123889dc84a34d678aa53bd0c0c2",
-			ArchiveSize:   7438383,
+			ArchiveSize:   7438783,
 			ArchiveMember: "release-v" + FirecrackerVersion + "-aarch64/firecracker-v" + FirecrackerVersion + "-aarch64",
 			SHA256:        "6f9e08df0a0072e3e7086c51ff434c034d705845e349175a01beb3f9cc025ce3",
 			Size:          3623592,

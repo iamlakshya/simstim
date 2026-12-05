@@ -85,7 +85,7 @@ func dispatch(ctx context.Context, args []string) error {
 	}
 	switch args[0] {
 	case "check-lock":
-		return runCheckLock(args[1:])
+		return runCheckLock(ctx, args[1:])
 	case "check-erofs":
 		return runCheckErofs(ctx, args[1:])
 	case "builder-image":
@@ -116,9 +116,10 @@ func dispatch(ctx context.Context, args []string) error {
 	}
 }
 
-func runCheckLock(args []string) error {
+func runCheckLock(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("check-lock", flag.ContinueOnError)
 	lockPath := fs.String("lock", "guest/supply.lock", "path to guest/supply.lock")
+	verifyUpstream := fs.Bool("verify-upstream", false, "HEAD-check every pinned upstream asset size across amd64 and arm64")
 	if help, err := parseSupplyFlags(fs, args); err != nil || help {
 		return err
 	}
@@ -128,6 +129,14 @@ func runCheckLock(args []string) error {
 	}
 	if err := supply.CheckLockAdvisories(lock, supply.DefaultAdvisories()); err != nil {
 		return err
+	}
+	if *verifyUpstream {
+		n, err := verifyLockUpstreamSizes(ctx, lock)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("supply: %s ok (%d upstream asset sizes verified across amd64 and arm64)\n", *lockPath, n)
+		return nil
 	}
 	fmt.Printf("supply: %s ok (kernel %s via kata %s, erofs-utils %s, %d VMMs, %d pins)\n",
 		*lockPath, lock.Kernel.Version, lock.Kernel.KataVersion, lock.ErofsUtils.Version, len(lock.VMMs), len(lock.Pins))
