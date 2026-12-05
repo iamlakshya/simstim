@@ -1,250 +1,267 @@
 # Debug a session
 
-The debug mode records why a session goes wrong, such as a lag while you type or an agent stopped at its memory cap. It writes files on the laptop and on the host. Nothing listens and nothing is uploaded. File recording is off by default; even when it is off, the client keeps a small in-memory ring of recent debug records and prints the last few on unexpected (`failed`, exit code 1) errors. For a quick paste-ready bug report without writing an archive, run `simstim doctor --format markdown` (add `--host <host>` to include a host). [Decision 0025](../contributing/decisions/0025-debug-mode.md) has the debug mode's design.
+Turn on debug mode when something feels wrong — such as typing lag, unexpected disconnects or an agent hitting its memory cap — and you want concrete timing and resource records to inspect or share in a bug report. Debug mode writes private files on your laptop and on the host; nothing listens on any port and nothing is uploaded automatically.
 
-## Turn it on for one command
+File recording stays off by default. Even while it is off, the client keeps a small in-memory ring of recent debug records and prints the last few on unexpected (`failed`, exit code `1`) errors. For a fast, redacted bug-report snippet without creating an archive, run `simstim doctor --format markdown` (add `--host <host>` to include that host). The debug design lives in [decision 0025](../contributing/decisions/0025-debug-mode.md).
 
-Add `--debug` to any command, or to the launcher:
+![Terminal output enabling debug recording for one command and building a redacted debug archive of six files with home paths replaced and nothing uploaded.](../images/howto-debug-bundle.svg)
+
+## Walkthrough: capture debug records and build a redacted bundle
+
+### 1. Turn debug on for one command
+
+Add `--debug` before any command (or the launcher) to record every category while that command runs:
 
 <!-- test: help (attaches to a session) -->
 ```sh
-simstim --debug attach my-vps/auth-fix
+simstim --debug attach my-server/auth-fix
 ```
 
-`--debug` alone turns on every category. To turn on some only, list them in the `=` form:
-
-<!-- test: help (attaches to a session) -->
-```sh
-simstim --debug=attach,net attach my-vps/auth-fix
-```
-
-A list binds only after `=`. So `--debug net` reads `net` as an argument, not as a category.
-
-Before the command starts, the client prints the path of its debug file on stderr:
+Before the command runs, the client prints the log path on standard error:
 
 ```text
-debug on: ~/.local/state/simstim/debug/client-20261016-185712-4242.jsonl
+debug on: ~/.local/state/simstim/debug/client-20261205-023013-1756088.jsonl
 ```
 
-The launcher prints no such line. Its header shows `debug` instead, and a notice names the file.
+To record only specific categories, pass them with `=` (a space does not bind — `--debug net` treats `net` as a positional argument):
 
-`--debug-file <file>` names another file. On its own, it turns on every category. `SIMSTIM_DEBUG_FILE=<file>` does the same as `--debug-file`. When both are set, the flag wins. Debug that a flag turns on lasts as long as the command.
+<!-- test: help (attaches to a session) -->
+```sh
+simstim --debug=attach,net attach my-server/auth-fix
+```
 
-## The categories
+The launcher prints no stderr line; instead, its header displays `debug` and a notice names the log file. Use `--debug-file <file>` (or `SIMSTIM_DEBUG_FILE=<file>`, with the flag taking priority) to write records to a custom file path; setting it enables all categories automatically.
+
+### 2. Turn debug on in a session that is already running
+
+Start recording inside a running session from a second terminal without restarting the agent:
+
+<!-- test: help (needs a running session) -->
+```sh
+simstim debug start my-server/auth-fix
+simstim debug stop my-server/auth-fix
+```
+
+### 3. Collect a redacted bundle
+
+Package the laptop and host debug files, fresh profiles and doctor reports into one `mode 0600` archive in the current folder:
+
+<!-- test: help (needs a running session) -->
+```sh
+simstim debug bundle my-server/auth-fix
+```
+
+A local bundle prints the exact files included and how many private values were replaced:
+
+```text
+Wrote ~/example/simstim-debug-20261205-023013.tar.gz (6.4 KiB), with 6 files:
+  README.txt                                        1.5 KiB
+  laptop/doctor.txt                                 235 bytes
+  laptop/client-20261205-023013-1756088-cpu.pprof   222 bytes
+  laptop/client-20261205-023013-1756088-heap.pprof  4.5 KiB
+  laptop/client-20261205-023013-1756088.jsonl       628 bytes
+  replaced.txt                                      190 bytes
+In the archive, it replaced 2 home folders (replaced.txt).
+Nothing was uploaded. Read the files before you attach them to an issue.
+```
+
+## Debug categories
 
 | Category | What it records | Where |
 | --- | --- | --- |
-| `attach` | Each key, its echo, and the lock and screen model of the session's process on the host | Laptop and host |
-| `net` | Timed pings, each drop and reconnect, the shared SSH connection, ssh's own errors, and each request that the bridge serves | Laptop and host |
-| `memory` | A sample of the session's memory each second. At an out-of-memory kill, the 20 largest processes by RSS, both at the memory warning before it and after it | Host |
-| `launcher` | Each frame of the launcher: the time in `Update` and in `View` | Laptop |
-| `runtime` | Go's runtime metrics each second, the recent debug record (the last seconds of Go's execution trace), and CPU and heap profiles | Laptop and host |
+| `attach` | Each keystroke timing, echo timing, and the session holder's lock and screen model | Laptop and host |
+| `net` | Timed pings, drops and reconnects, shared SSH connections, SSH errors and bridge requests | Laptop and host |
+| `memory` | Session memory sampled once per second; at an out-of-memory kill, the 20 largest processes by RSS both at the warning and after the kill | Host |
+| `launcher` | Each launcher frame's time in `Update` and `View` | Laptop |
+| `runtime` | Go runtime metrics each second, a rolling execution trace window ("flight recorder"), and CPU and heap profiles | Laptop and host |
 
-`runtime` costs the most. Leave it out when you do not need it: `--debug=attach,net,memory`.
+`runtime` has the highest overhead. Omit it when you do not need Go traces or profiles: `--debug=attach,net,memory`.
 
-## Turn it on in a running session
+## Details of `debug start` on a running session
 
-`debug start` turns on the debug of a session that already runs, from any terminal. The session does not restart:
+When you run `simstim debug start my-server/auth-fix`:
 
-<!-- test: help (needs a running session) -->
-```sh
-simstim debug start my-vps/auth-fix
-```
+1. The session's holder process on the host enables the host categories (`attach`, `memory` and `runtime`). Limit them with `--only`, such as `--only memory`.
+2. It traces keystrokes from every attached client.
+3. Recording stops automatically after 30 minutes. Extend it with `--for 8h` (up to `24h`).
+4. Stop it early with `simstim debug stop my-server/auth-fix`.
 
-1. The session's process on the host records the host's categories: `attach`, `memory` and `runtime`. To record fewer, add `--only memory`, for example.
-2. It records the keys of every attached client.
-3. Debug stops by itself after 30 minutes. To keep it on longer, add `--for 8h`. The limit is 24 hours.
-4. To stop it at once, run `simstim debug stop my-vps/auth-fix`.
+Running `debug start` again sets a new expiry (`debug_until` in `simstim ls --json`). After a reboot or `resume`, the new holder starts with debug off and `resume` reminds you to run `debug start` again if needed.
 
-A second `debug start` sets a new end. `simstim ls --json` shows the end as `debug_until`. After a reboot or a `resume`, the session's new process starts with debug off. `resume` says so when debug was on: run `debug start` again to keep recording.
+Host debug uses a small share of the session's memory cap:
 
-Debug uses some of the session's memory, which counts against its memory cap:
+- `runtime` keeps a rolling execution trace of roughly 8 to 12 MiB on a busy session.
+- The disk-write queue adds roughly 2 MiB.
 
-- `runtime` keeps the recent debug record, about 8 to 12 MiB on a busy session.
-- The queue of records waiting for the disk can take about 2 MiB more.
+When investigating a memory problem (such as [#40](https://github.com/iamlakshya/simstim/issues/40)), leave `runtime` out: `simstim debug start my-server/auth-fix --only memory`.
 
-So to chase a memory problem, such as [#40](https://github.com/iamlakshya/simstim/issues/40), leave `runtime` out: `simstim debug start my-vps/auth-fix --only memory`.
+Even with debug off, an out-of-memory kill writes the largest surviving processes into `holder.log`. Because the killed process is already gone by then, enabling `--only memory` also captures the top processes when the earlier memory warning triggers, so `holder.log` shows both before-kill and after-kill lists and identifies the process the kernel stopped.
 
-At each out-of-memory kill, the session's process on the host writes the largest processes left in the session to `holder.log`, with debug on or off. The process that the kernel stopped is gone by then. With `memory` on, it also notes the largest processes when the memory warning starts. At the kill, it writes that list too, which names the process stopped. Each line says whether it is from before the kill or after it.
-
-The client in the first terminal records nothing on the laptop, because it did not start with `--debug`. To trace your keys end to end, detach, and attach again with `--debug`.
-
-No key turns debug on while you are attached. Detach first, or use a second terminal.
+No key toggles debug while you are attached; detach first (or run `debug start` from a second terminal). A client already attached without `--debug` does not start laptop-side recording retroactively — detach and reattach with `--debug` to trace keystrokes end to end.
 
 ## Debug from the launcher
 
-The launcher's palette, `ctrl+o`, has four debug commands. They have no key, but you can bind one under `[keymap]` in `config.toml`:
+Open the command palette with `Ctrl+O` for four debug actions (unbound by default; you can assign keys under `[keymap]` in `config.toml`):
 
 | Command | What it does |
 | --- | --- |
-| `debug: start` | With a session selected, turns on that session's debug, as `debug start` does. With a host selected, turns on the debug of the launcher's connection to that host. Once that works, it turns on the launcher's own debug too, with every category. |
-| `debug: stop` | Turns off the launcher's debug, and the debug that `debug: start` turned on. When `debug: start` turned nothing on, it turns off the selected session's debug, or that of the connection to the selected host. |
-| `debug: save` | Saves the recent debug record of the launcher, and of the selected session |
-| `debug: bundle` | Writes the bundle of the selected session or host, in the folder where the launcher started. One bundle is written at a time. |
+| `debug: start` | On a selected session, starts host debug for that session. On a selected host, enables debug on the launcher's connection to that host. Once active, enables the launcher's own debug across all categories as well. |
+| `debug: stop` | Stops the launcher's debug and whatever `debug: start` started; if `debug: start` started nothing, stops debug on the selected session or host connection. |
+| `debug: save` | Saves the rolling execution trace of the launcher and the selected session. |
+| `debug: bundle` | Writes a debug bundle for the selected session or host in the folder where the launcher started (one bundle at a time). |
 
-While the launcher's own debug is on, its header shows `debug` and the minutes left, such as `debug 24m`. Each attach from the launcher is then traced. What `debug: start` turns on stops after 30 minutes, and a second `debug: start` sets a new end. With `--debug`, the launcher's own debug lasts as long as the launcher, and the mark shows no minutes. The debug that `debug: start` turns on for a session or a connection still stops after 30 minutes.
-
-While a bundle is being written, the header says `bundling…`. A notice then gives the archive's path. If you quit the launcher first, the bundle stops, and leaves no file.
+While launcher debug is active, the header shows `debug` and the remaining minutes (such as `debug 24m`), and every attach opened from the launcher is traced. Debug started via `debug: start` expires after 30 minutes; debug started via `--debug` lasts for the entire launcher session (while any host or session debug started from `debug: start` still expires after 30 minutes). While bundling, the header displays `bundling…`, then shows a notice with the archive path. Quitting the launcher mid-bundle cancels it cleanly and leaves no file behind.
 
 ## Save the seconds before a lag
 
-While the session's `runtime` category is on, the session's process on the host keeps the newest 10 s or so of Go's execution trace. This is the session's recent debug record. Just after a lag, run this from a second terminal:
+While `runtime` is enabled, the host session holder retains the last ~10 seconds of Go's execution trace. Right after noticing a stutter, save that window from a second terminal:
 
 <!-- test: help (needs a running session) -->
 ```sh
-simstim debug save my-vps/auth-fix
+simstim debug save my-server/auth-fix
 ```
 
-Or detach, and run `debug: save` in the launcher. A detach takes well under the 10 s that the window keeps.
+You can also detach and run `debug: save` in the launcher (detaching takes far less than the 10-second window).
 
-The session's process also saves the window by itself, at most once a minute:
+The session holder also saves a window automatically at most once per minute when:
 
-- when a key waits more than 100 ms for the lock of the session's process
-- when the status tick of the session's process comes more than 500 ms late
+- a keystroke waits more than 100 ms for the holder lock; or
+- the holder's status tick arrives more than 500 ms late.
 
-With `runtime` on, the client saves its own window when an echo takes 250 ms longer than the median of the pings.
-
-A window saved by itself has `auto-` before `flight-` in its name. Each folder keeps the newest two of these. They never push out a file that you asked for.
+On the laptop, with `runtime` enabled, the client saves its own window if a keystroke echo takes 250 ms longer than the median ping. Automatically saved traces carry `auto-` before `flight-` in their filenames; each folder keeps the two newest auto-saved traces without ever deleting traces you saved manually.
 
 ## Write a profile
 
 <!-- test: help (needs a running session) -->
 ```sh
-simstim debug profile my-vps/auth-fix cpu --for 1m
-simstim debug profile my-vps/auth-fix heap
+simstim debug profile my-server/auth-fix cpu --for 1m
+simstim debug profile my-server/auth-fix heap
 ```
 
-The session's process on the host writes a `cpu`, `heap` or `goroutine` profile, with debug on or off. A CPU profile runs for 30 s, or for the time that `--for` gives, up to 5 minutes. `--for` is for `cpu` only: the other two take a moment. The client shows the time left. If you stop the client, it still writes the file. While one profile or save runs, a second one in the same session fails, and says to wait.
+The session holder captures a `cpu`, `heap` or `goroutine` profile whether debug mode is on or off. A CPU profile runs for 30 seconds by default (`--for` accepts up to 5 minutes, and applies to `cpu` only); `heap` and `goroutine` finish almost immediately. Cancelling the client while a CPU profile runs still allows the host to finish writing the file. Only one profile or trace save runs per session at a time.
 
-## Where the files are
+## Where debug files live
 
-On the laptop, in `~/.local/state/simstim/debug/`, or in `$XDG_STATE_HOME/simstim/debug/` when that variable is set:
+On your laptop, under `~/.local/state/simstim/debug/` (or `$XDG_STATE_HOME/simstim/debug/`):
 
-| File | What |
+| File | Contents |
 | --- | --- |
-| `client-<time>-<pid>.jsonl` | Records and debug lines, unless `--debug-file` names another file |
-| `client-<time>-<pid>-cpu.pprof`, `-heap.pprof` | The client's profiles, with `runtime` on |
-| `client-<time>-<pid>-flight-<time>.trace` | The client's saved windows, and `-auto-flight-<time>.trace` for the ones it saved by itself |
+| `client-<time>-<pid>.jsonl` | Debug records and log lines (unless `--debug-file` chose another path) |
+| `client-<time>-<pid>-cpu.pprof`, `-heap.pprof` | Client profiles (when `runtime` is on) |
+| `client-<time>-<pid>-flight-<time>.trace` | Saved trace windows (`-auto-flight-<time>.trace` when auto-saved) |
 
-On the host, in `~/.local/state/simstim/`, or under `$XDG_STATE_HOME` there:
+On the host, under `~/.local/state/simstim/` (or `$XDG_STATE_HOME/simstim/`):
 
-| File | What |
+| File | Contents |
 | --- | --- |
-| `sessions/<id>/debug.jsonl` | The records and debug lines of the session's process |
-| `sessions/<id>/holder.log` | The log of the session's process, with the processes of the session at each out-of-memory kill |
-| `sessions/<id>/debug/` | `cpu-<time>.pprof`, `heap-<time>.pprof`, `goroutine-<time>.pprof`, `flight-<time>.trace` and `auto-flight-<time>.trace` |
-| `debug/bridge-<time>-<pid>.jsonl` | Each bridge's requests, with its profiles, while a client with debug on is connected |
+| `sessions/<id>/debug.jsonl` | Session holder debug records |
+| `sessions/<id>/holder.log` | Holder log, including process lists at each out-of-memory kill |
+| `sessions/<id>/debug/` | `cpu-*.pprof`, `heap-*.pprof`, `goroutine-*.pprof`, `flight-*.trace` and `auto-flight-*.trace` |
+| `debug/bridge-<time>-<pid>.jsonl` | Bridge requests and profiles while a debug-enabled client is connected |
 
-`simstim ls --json` shows each session's `id`.
+Find any session's `<id>` with `simstim ls --json`.
 
 ## Collect the files in a bundle
 
-`debug bundle` collects the debug files into one archive in the current folder. It works over every kind of host, one made with `host create docker` or `e2b` too:
+`simstim debug bundle` works across every host type, including `host create docker` and `e2b`:
 
 <!-- test: help (needs a running session) -->
 ```sh
-simstim debug bundle my-vps/auth-fix
+simstim debug bundle my-server/auth-fix
 ```
 
-- Without an argument, it takes the laptop's side only. With a host, it adds every session on that host that has debug files. With a session, it adds that session only.
-- It also takes fresh heap and goroutine profiles of each session's process on the host, and the output of `doctor` and `host doctor`.
-- For each session, it takes the state of its systemd unit and the kernel's report of an out-of-memory kill. The kernel's report needs a user in the `systemd-journal`, `adm` or `wheel` group. Without one, the unit's state still shows the kill.
-- `--ssh` adds the `ssh -v` log of one new connection to the host. That connection does not use the shared one, and never asks for a password.
-- It writes `simstim-debug-<time>.tar.gz` with mode 0600, and each file in it has mode 0600 too. The name holds no host name. Until the archive is complete, its name ends in `.part`. Ctrl+C stops the bundle, and it leaves no file.
-- It prints the archive's path and size, each file and its size, and the counts of what it replaced. Above 25 MB, the most that GitHub takes for one file, it says so and names its largest files.
+- With no argument, it collects laptop files only. With `<host>`, it includes every session on that host that has debug files. With `<host>/<session>`, it includes that session alone.
+- It adds fresh `heap` and `goroutine` profiles from each included session holder, plus `doctor` and `host doctor` output.
+- For each session, it captures its `systemd` unit state and the kernel's out-of-memory report (the kernel journal entry needs membership in `systemd-journal`, `adm` or `wheel`; without it, the unit state still records the kill).
+- Pass `--ssh` to add a fresh `ssh -v` connection trace (bypassing the shared connection and never prompting for a password).
+- It writes `simstim-debug-<time>.tar.gz` with mode `0600` (and mode `0600` for every member file), keeping hostnames out of the filename. Incomplete archives use a `.part` suffix and are deleted on `Ctrl+C`.
+- If the archive exceeds 25 MB (GitHub's per-file attachment cap), it warns you and names the largest files.
 
-Nothing is uploaded. You decide where the archive goes.
+Nothing is uploaded automatically; inspect the archive before sharing it.
 
 ### What the bundle replaces
 
-Before a file goes into the archive, the bundle replaces the private values that it knows with placeholders. One value has the same placeholder in every file. `replaced.txt` in the archive counts each kind, and never holds the values.
+Before adding files to the archive, the bundle swaps known private values for consistent placeholders. `replaced.txt` summarises counts per category without recording the original values.
 
-| Value | Placeholder |
+| Private value | Placeholder |
 | --- | --- |
-| Host names: each host's name and SSH target in `hosts.toml`, what `ssh -G` says of it, the host's own name, and any `*.ts.net` name | `<host-1>` |
-| The laptop's name | `<laptop>` |
-| Every IPv4 and IPv6 address, but loopback | `<addr-1>` |
-| User names, on the laptop and on the host | `<user>` |
-| Home folders on both sides, and any `/Users/<name>` or `/home/<name>` | `~` |
-| Session names and folders | `<session-1>`, `~/<folder-1>` |
+| Host names: each host name and SSH target in `hosts.toml`, `ssh -G` hostnames, the machine's hostname and `*.ts.net` names | `<host-1>` |
+| Laptop hostname | `<laptop>` |
+| All non-loopback IPv4 and IPv6 addresses | `<addr-1>` |
+| Usernames on the laptop and host | `<user>` |
+| Home folders on both sides, plus any `/Users/<name>` or `/home/<name>` | `~` |
+| Session names and working folders | `<session-1>`, `~/<folder-1>` |
 | Email addresses | `<email>` |
-| SSH keys: fingerprints, identity files, and the names that `ssh -v` gives keys | `<fingerprint>`, `<key-1>` |
-| The tokens, addresses, header values and commands of the host's alerts file, and the body of each HTTP error that an alert met | `(hidden)` |
-| Session and host `[secrets]` values resolved on this laptop, in raw, JSON-escaped and URL-escaped forms | `<secret>` |
-| Well-known credential token shapes (GitHub, GitLab, npm, PyPI, crates.io, Anthropic, OpenAI, Stripe, AWS, Slack and PEM private keys) | `<secret:<type>>` |
+| SSH keys: fingerprints, identity file paths and key names in `ssh -v` | `<fingerprint>`, `<key-1>` |
+| Tokens, URLs, header values, commands and HTTP error bodies from host alerts | `(hidden)` |
+| Resolved `[secrets]` values on your laptop (raw, JSON-escaped and URL-escaped) | `<secret>` |
+| Common credential shapes (GitHub, GitLab, npm, PyPI, crates.io, Anthropic, OpenAI, Stripe, AWS, Slack and PEM keys) | `<secret:<type>>` |
 
-The host replaces the values of its alerts file and well-known token shapes before files leave the host. The client replaces the rest, and checks again that no known secret value or token shape remains. `simstim logs` uses the same secret-value and token-shape redaction rules. In the `ssh -v` log, the bundle leaves out each line that can hold an environment variable's value or a proxy's command. It also replaces the path of each SSH config file and each `known_hosts` file, but the usual ones in `~/.ssh` and `/etc/ssh`, and the client's own. A file kept in a project's folder names the project.
+The host redacts alert secrets and well-known token shapes before files leave the host; your laptop redacts the rest and runs a second verification pass (`simstim logs` applies the same secret-value and token-shape redaction). In `ssh -v` logs, lines that could carry environment values or proxy commands are omitted, and custom SSH config or `known_hosts` paths outside `~/.ssh`, `/etc/ssh` and the client's own folder are replaced.
 
-The bundle matches whole names and whole paths. So a session called `api` changes `session=api`, but not `internal/api`. A host's, a user's or the laptop's name is replaced inside a longer name too, as in `prod-my-vps` or `my-vps.internal`. A session's folder, or a key's path, is replaced where it starts a longer name, as in `~/src/app-old` or `~/.ssh/work-cert`.
+Whole-name and whole-path matching rules apply: a session called `api` replaces `session=api` but not `internal/api`, while hostnames, usernames and the laptop name also match inside compound names (such as `prod-my-server` or `my-server.internal`), and session folders or key paths match prefixes (such as `~/src/app-old` or `~/.ssh/work-cert`).
 
-Some names stay, because they name nobody:
+Generic names are intentionally left untouched so logs remain readable:
 
-- these generic names: `me`, `you`, `u`, `dev`, `user`, `admin`, `root`, `runner`, `shared`, `ubuntu`, `debian`, `vscode`, `node`, `linuxbrew` and `localhost`
-- the names of systems and processors, as Go's file names hold them: `linux`, `darwin`, `windows`, `freebsd`, `unix`, `amd64` and `arm64`
-- any name under 3 characters
-- the words of the records' own format, such as `net`, `attach`, `host` or `heap`
-- the product's own name, the names of its programs, and the words of its commands
-- OpenSSH's names that end in `@openssh.com`, and systemd's unit names, which hold an `@`
+- `me`, `you`, `u`, `dev`, `user`, `admin`, `root`, `runner`, `shared`, `ubuntu`, `debian`, `vscode`, `node`, `linuxbrew` and `localhost`
+- OS and CPU names used in Go paths: `linux`, `darwin`, `windows`, `freebsd`, `unix`, `amd64` and `arm64`
+- Names shorter than 3 characters
+- Debug record field words (`net`, `attach`, `host`, `heap`, etc.), the product name, binary names and subcommands
+- OpenSSH algorithm names ending in `@openssh.com`, and `systemd` unit names containing `@`
 
-So if your user, a host or a session has one of these names, it stays in the bundle. Check for it before you share the bundle.
+If your real username, host or session matches one of those generic words, check the archive yourself before posting it.
 
-In a profile, the bundle replaces the home folder in file names only. Function names stay as they are. Saved windows stay as they are too.
+In profiles, only home folders inside file paths are replaced; function names and saved traces stay unmodified. After redaction, the bundler re-scans every file (including `replaced.txt`) case-insensitively and omits any file that still leaks a known private value, telling you why — with narrow allowances for session names next to `/` or `-`, substrings inside alphanumeric words, and profile file paths where a hostname collides with a Go package folder (release binaries are built with `-trimpath`, whereas a local `go install` build without `-trimpath` embeds your home path in traces so the bundler omits those traces automatically).
 
-After the replacements, the bundle searches each file again for each value that it knows, in any case. It leaves out a file that still holds one, and says why. `replaced.txt` is checked too. These values pass the check:
+Only files created by debug mode (never symlinks) are collected. An external `--debug-file` goes in as `laptop/outside/1.jsonl` (hiding any project name in its path) only if every line is a valid debug JSON record. Redaction is best-effort: always review the archive before sharing it.
 
-- a session's name next to a slash or a hyphen, as `api` in `internal/api`, since such names are often common words
-- another name, a home folder, a session's folder or a key's path, only inside a longer word of letters and digits
-- in a profile's file names, a host's name as a whole folder of the path, as a Go package's name can be. A user's or the laptop's name there keeps the profile out, unless letters or digits touch it.
+### Copy files by hand
 
-So a profile of a program built without `-trimpath` can keep a host's name, when the host has the same name as a folder of the program's source, as in `/opt/<host>/x.go`. A release is built with `-trimpath`, so its profiles hold no such path. Otherwise a host called like a Go package, such as `api`, would keep every profile out of the bundle.
-
-For example, a window that a client built without `-trimpath` saved holds your home folder, so the bundle leaves it out.
-
-From a debug folder, the bundle takes only the files that the debug mode named, and never a link. A debug file outside the folder goes in as `laptop/outside/1.jsonl` and so on, since its own name can name a project. It goes in only if each whole line is a record of the debug mode: `--debug-file` adds records to any file, a file of your own too. What the bundle prints names things as you know them. The replacements are in the archive only.
-
-The replacement is a best effort. A log line can hold a name that the bundle does not know, such as a repository outside the session's folder. Read the files before you attach them to an issue.
-
-### Copy the files by hand
-
-To copy a host's files without the bundle, use the target that you gave to `host add`:
+To fetch raw host debug files without redaction, copy them over SSH:
 
 <!-- test: skip (copies files from a host) -->
 ```sh
-scp -r 'my-vps:.local/state/simstim/sessions/<id>/debug*' .
+scp -r 'my-server:.local/state/simstim/sessions/<id>/debug*' .
 ```
 
-`scp` cannot reach a host made with `host create docker` or `e2b`, because the client reaches those through the provider's API. For a Docker host, use `docker cp` with the machine's `id` in `~/.config/simstim/hosts.toml`. The sessions run as the user `user`, or as `root` when the container could not add that user:
+For Docker hosts (which use `docker exec` rather than SSH), look up the container `id` in `~/.config/simstim/hosts.toml` and use `docker cp` (sessions run as `user`, or `root` if `user` could not be created):
 
 <!-- test: skip (copies files from a Docker container) -->
 ```sh
 docker cp <container>:/home/user/.local/state/simstim/sessions/<id>/debug.jsonl .
 ```
 
-These copies replace nothing.
+Manual copies perform no redaction.
 
-## Read the files
+## Inspect the files
 
-- `go run ./test/keytrace` joins the records of the laptop and the host, and prints the time of each step of a key ([tracing typing lag](../contributing/debug-trace.md)).
-- `go tool pprof` reads the profiles, and `go tool trace` the saved windows.
-- A JSON lines file reads as it is, by a person or by an agent.
+- Run `go run ./test/keytrace` to merge laptop and host logs into per-keystroke latency steps ([tracing typing lag](../contributing/debug-trace.md)).
+- Open `.pprof` profiles with `go tool pprof` and `.trace` files with `go tool trace`.
+- Open `.jsonl` files directly in any editor or pass them to `jq`.
 
-## Limits
+## Storage limits and overhead
 
-- Each debug file turns over at 8 MiB to the same name with `.1` added. `holder.log` turns over at 1 MiB.
-- A session's `debug/` folder keeps 32 MiB, and each debug folder 64 MiB. The oldest files go first, the windows saved by themselves before the rest. A file in use, or still being written, stays.
-- The saved window of a busy session can be about 12 MiB, more than the 8 MiB that Go aims for.
-- `rm` removes a session's files with its folder.
-- With debug off, the client and the bridge discard their debug lines, and each hook costs one check.
+- Debug `.jsonl` files rotate at `8 MiB` to `.1`; `holder.log` rotates at `1 MiB`.
+- A session's `debug/` folder caps at `32 MiB`, and each top-level debug folder caps at `64 MiB`. Oldest files are pruned first, auto-saved traces before manual ones, never touching active files.
+- A busy session's execution trace can reach roughly `12 MiB` (above Go's `8 MiB` target).
+- `simstim rm` deletes a session's debug files along with its folder.
+- With debug off, debug hooks cost one boolean check and discard records immediately.
 
-## What it never records
+## What debug mode never records
 
-- Key bytes, output bytes, screen text or peek data.
-- Secret values, the session's environment, or yours.
-- A process's command line: a record names a process by its short name only. `holder.log` names the agent's program and counts its arguments.
-- The contents of memory: no heap dump and no core file.
+- Terminal key bytes, agent output bytes, screen contents or `peek` text.
+- Secret values or environment variables (yours or the session's).
+- Process command lines (records keep only short process names; `holder.log` records the agent binary name and argument count).
+- Raw memory dumps or core files.
 
-Profiles and saved windows hold function and file names, counts, sizes and times. A client built without `-trimpath`, as `go install` builds it, writes your home folder's path into them. Every debug file has mode 0600, and every debug folder has mode 0700. Read the files before you attach them to an issue.
+Profiles and traces do contain function names, filenames, counts, sizes and timestamps (and builds made without `-trimpath` embed your home path). Every debug file is `mode 0600` and every debug folder is `mode 0700`.
 
-## An older host helper
+## Older host helpers
 
-When the helper on a host predates the debug mode, `debug start` says that it is too old. `debug bundle` says the same of a helper without the bundle. Update it with `simstim host upgrade <host>`. A session that started before the update keeps its old process, which has no debug mode. Debug works once that session starts again.
+If a host helper predates debug mode or bundles, `debug start` and `debug bundle` tell you and suggest `simstim host upgrade <host>`. Sessions started before the upgrade keep their older holder process until restarted.
+
+## Next steps
+
+- [Troubleshoot common problems](troubleshoot.md) for quick fixes with `doctor --fix` and `host doctor --fix`.
+- [Memory](memory.md) when `memory` debug logs reveal out-of-memory stops.
+- [Get alerts from your sessions](alerts.md) to be notified automatically when a session hits a memory warning or fails.

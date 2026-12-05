@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="854" height="627" viewBox="0 0 854 627">
+<style>text{font-family:"JetBrains Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:14px;white-space:pre}</style>
+<rect width="854" height="627" rx="10" fill="#0B0E14"/>
+<circle cx="22" cy="20" r="6" fill="#FF5F57"/>
+<circle cx="42" cy="20" r="6" fill="#FEBC2E"/>
+<circle cx="62" cy="20" r="6" fill="#28C840"/>
+<text x="24.0" y="57.0" textLength="8.4" fill="#7FD962" font-weight="bold">$</text>
+<text x="32.4" y="57.0" textLength="798.0" fill="#BFBDB6"> simstim host prepare --help                                                                   </text>
+<text x="24.0" y="74.0" textLength="806.4" fill="#BFBDB6">Probes a saved host's sandbox capabilities, installs or repairs the pinned                      </text>
+<text x="24.0" y="91.0" textLength="806.4" fill="#BFBDB6">sandbox runtime files, offers any optional one-time root setup step, pins the                   </text>
+<text x="24.0" y="108.0" textLength="806.4" fill="#BFBDB6">host's wall floor and boots a short test sandbox to verify the wall.                            </text>
+<text x="24.0" y="142.0" textLength="806.4" fill="#BFBDB6">--floor pins a weaker sandbox floor than the strongest level found. --images                    </text>
+<text x="24.0" y="159.0" textLength="806.4" fill="#BFBDB6">chooses how sandbox runtime files reach the host: auto (default), host or                       </text>
+<text x="24.0" y="176.0" textLength="806.4" fill="#BFBDB6">laptop. --root-step chooses what to do with optional root setup: run, print or                  </text>
+<text x="24.0" y="193.0" textLength="806.4" fill="#BFBDB6">skip. --separate-accounts includes the optional root-owned slot launcher step,                  </text>
+<text x="24.0" y="210.0" textLength="806.4" fill="#BFBDB6">with one sudo line that allows no arguments.                                                    </text>
+<text x="24.0" y="244.0" textLength="806.4" fill="#BFBDB6">Usage:                                                                                          </text>
+<text x="24.0" y="261.0" textLength="806.4" fill="#BFBDB6">  simstim host prepare &lt;host&gt; [flags]                                                           </text>
+<text x="24.0" y="295.0" textLength="806.4" fill="#BFBDB6">Examples:                                                                                       </text>
+<text x="24.0" y="312.0" textLength="806.4" fill="#BFBDB6">  simstim host prepare my-vps                                                                   </text>
+<text x="24.0" y="329.0" textLength="806.4" fill="#BFBDB6">  simstim host prepare my-vps --root-step print                                                 </text>
+<text x="24.0" y="346.0" textLength="806.4" fill="#BFBDB6">  simstim host prepare my-vps --separate-accounts --root-step print                             </text>
+<text x="24.0" y="363.0" textLength="806.4" fill="#BFBDB6">  simstim host prepare my-vps --images laptop                                                   </text>
+<text x="24.0" y="397.0" textLength="806.4" fill="#BFBDB6">Flags:                                                                                          </text>
+<text x="24.0" y="414.0" textLength="806.4" fill="#BFBDB6">      --floor string        weakest sandbox level to pin: none, process,                        </text>
+<text x="24.0" y="431.0" textLength="806.4" fill="#BFBDB6">                            gvisor or microvm                                                   </text>
+<text x="24.0" y="448.0" textLength="806.4" fill="#BFBDB6">  -h, --help                help for prepare                                                    </text>
+<text x="24.0" y="465.0" textLength="806.4" fill="#BFBDB6">      --images string       how runtime files reach the host: auto, host                        </text>
+<text x="24.0" y="482.0" textLength="806.4" fill="#BFBDB6">                            or laptop                                                           </text>
+<text x="24.0" y="499.0" textLength="806.4" fill="#BFBDB6">      --root-step string    what to do with optional root steps: run,                           </text>
+<text x="24.0" y="516.0" textLength="806.4" fill="#BFBDB6">                            print or skip                                                       </text>
+<text x="24.0" y="533.0" textLength="806.4" fill="#BFBDB6">      --separate-accounts   include the optional root-owned slot launcher step                  </text>
+<text x="24.0" y="550.0" textLength="806.4" fill="#BFBDB6">  -y, --yes                 prepare without interactive prompts (prints                         </text>
+<text x="24.0" y="567.0" textLength="806.4" fill="#BFBDB6">                            root steps unless --root-step is set)                               </text>
+</svg>

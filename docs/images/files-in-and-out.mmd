@@ -1,0 +1,38 @@
+flowchart LR
+  accTitle: Clean doors for moving files in and out of a sandboxed session
+  accDescr: Left to right flow. From your laptop on the left, four controlled doors reach the session workspace inside the sandbox wall on your host: sending starting files in, copying individual files both ways with safety checks, connecting editors and file tools through a local SSH proxy without running an SSH server in the sandbox, and bringing finished commits back as a reviewed git bundle.
+
+  laptop(["Your laptop\nlocal clone & files"])
+
+  seed["Send starting files\ninto a new session"]
+  cp_door{{"cp\ncopy files both ways"}}
+  ssh_door{{"Editors & file tools\nlocal SSH proxy"}}
+  pull_door["pull\nverified git bundle"]
+
+  subgraph host["Your host"]
+    subgraph wall["Sandbox wall"]
+      work("Session workspace\n& agent")
+    end
+  end
+
+  laptop --> seed
+  seed --> work
+
+  laptop <-->|checked| cp_door
+  cp_door <-->|256 MiB cap| work
+
+  laptop <-->|local proxy| ssh_door
+  ssh_door <-->|no SSH server| work
+
+  laptop <-- reviewed branch --- pull_door
+  pull_door <-- commits --- work
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef gateway fill:#f1f1ef,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef ok fill:#e6f2e4,stroke:#2e7a33,color:#1f5c23
+  class laptop laptop
+  class seed,cp_door,ssh_door gateway
+  class work session
+  class pull_door ok
+  style wall fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4

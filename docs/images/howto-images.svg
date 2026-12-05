@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="871" height="440" viewBox="0 0 871 440">
+<style>text{font-family:"JetBrains Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:14px;white-space:pre}</style>
+<rect width="871" height="440" rx="10" fill="#0B0E14"/>
+<circle cx="22" cy="20" r="6" fill="#FF5F57"/>
+<circle cx="42" cy="20" r="6" fill="#FEBC2E"/>
+<circle cx="62" cy="20" r="6" fill="#28C840"/>
+<text x="24.0" y="57.0" textLength="8.4" fill="#7FD962" font-weight="bold">$</text>
+<text x="32.4" y="57.0" textLength="814.8" fill="#BFBDB6"> simstim image ls box                                                                            </text>
+<text x="24.0" y="74.0" textLength="823.2" fill="#BFBDB6">sha256:7a8e8efa733d amd64   384.7 MiB  docker.io/library/buildpack-deps:trixie-scm                </text>
+<text x="24.0" y="108.0" textLength="8.4" fill="#7FD962" font-weight="bold">$</text>
+<text x="32.4" y="108.0" textLength="814.8" fill="#BFBDB6"> simstim image --help                                                                            </text>
+<text x="24.0" y="125.0" textLength="823.2" fill="#BFBDB6">List, pull, save and remove session images on a host                                              </text>
+<text x="24.0" y="159.0" textLength="823.2" fill="#BFBDB6">Usage:                                                                                            </text>
+<text x="24.0" y="176.0" textLength="823.2" fill="#BFBDB6">  simstim image [flags]                                                                           </text>
+<text x="24.0" y="193.0" textLength="823.2" fill="#BFBDB6">  simstim image [command]                                                                         </text>
+<text x="24.0" y="227.0" textLength="823.2" fill="#BFBDB6">Examples:                                                                                         </text>
+<text x="24.0" y="244.0" textLength="823.2" fill="#BFBDB6">  simstim image ls my-vps                                                                         </text>
+<text x="24.0" y="261.0" textLength="823.2" fill="#BFBDB6">  simstim image pull default my-vps                                                               </text>
+<text x="24.0" y="278.0" textLength="823.2" fill="#BFBDB6">  simstim image save my-vps/auth-fix devtools                                                     </text>
+<text x="24.0" y="312.0" textLength="823.2" fill="#BFBDB6">Available Commands:                                                                               </text>
+<text x="24.0" y="329.0" textLength="823.2" fill="#BFBDB6">  ls          List the session images stored on a host                                            </text>
+<text x="24.0" y="346.0" textLength="823.2" fill="#BFBDB6">  pull        Pin an OCI image and pull it onto a host                                            </text>
+<text x="24.0" y="363.0" textLength="823.2" fill="#BFBDB6">  rm          Remove a stored session image from a host                                           </text>
+<text x="24.0" y="380.0" textLength="823.2" fill="#BFBDB6">  save        Save a running microvm sandbox as a host-local image                                </text>
+</svg>

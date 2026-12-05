@@ -1,13 +1,21 @@
 # Open a session in an editor, scp, sftp or rsync
 
-Open a running session in VS Code, Cursor or Zed with one command:
+Use `simstim open` or `simstim ssh-config` when you want to inspect code, step through diffs or sync folders inside a running session using VS Code, Cursor, Zed or familiar SSH tools (`ssh`, `scp`, `sftp`, `rsync`). No SSH daemon listens inside the sandbox — the client terminates SSH right on your laptop and streams traffic over the session's own link.
+
+![Diagram showing how editors and standard file tools connect to a sandboxed workspace through a local SSH proxy on your laptop, so no SSH server needs to run inside the sandbox.](../images/files-in-and-out.svg)
+
+## Walkthrough: set up SSH and open a session in your editor
+
+### 1. Open a session directly in VS Code, Cursor or Zed
+
+Run one command pointing at any running session:
 
 <!-- test: help (needs a running session and editor) -->
 ```sh
 simstim open my-server/auth-fix
 ```
 
-Pass `--editor` to choose an editor for one run, or set a default in `config.toml`:
+Pass `--editor` to pick an editor for one run, or set a default under `[sessions]` in `~/.config/simstim/config.toml`:
 
 <!-- test: help (needs a running session and editor) -->
 ```sh
@@ -21,34 +29,39 @@ simstim open - --editor zed
 editor = "code"   # code | cursor | zed
 ```
 
-Without `--editor` or `[sessions] editor`, `simstim open` picks the first installed launcher it finds on your `PATH` in the order `code`, `cursor`, `zed`. In the launcher, select a running session and press `o` (or run `session: open in editor` from `Ctrl+O`).
+When neither `--editor` nor `[sessions] editor` is set, `simstim open` chooses the first installed CLI it finds on `PATH` in the order `code`, `cursor`, `zed`. In the launcher, highlight a running session and press `o` (or run `session: open in editor` from `Ctrl+O`).
 
-If your SSH configuration for `*.simstim` is not set up yet, `simstim open` asks before running the `ssh-config` setup (pass `-y` or `--yes` to skip the question). The first time you run `open` on a laptop, it prints a one-time notice about remote editor extensions and untrusted repositories.
+If `*.simstim` SSH configuration is not yet installed, `simstim open` asks before running `ssh-config` (pass `-y` or `--yes` to accept without prompting). The first time you run `open` on a laptop, it also prints a one-time reminder about remote editor extensions on untrusted repositories.
 
-For VS Code and Cursor, `open` runs `<editor> --remote ssh-remote+<id>.<host>.simstim <workspace>`. For Zed, it runs `zed ssh://<id>.<host>.simstim<workspace>`.
+Under the hood, `open` launches:
 
-## Set up SSH configuration directly
+- **VS Code / Cursor:** `<editor> --remote ssh-remote+<id>.<host>.simstim <workspace>`
+- **Zed:** `zed ssh://<id>.<host>.simstim<workspace>`
 
-You can also set up the SSH `ProxyCommand` block on its own so editors and standard file tools can connect to any session as `<session>.<host>.simstim`:
+### 2. Or set up SSH configuration directly for all SSH tools
+
+Run `simstim ssh-config` on its own when you want `<session>.<host>.simstim` ready for editors, `ssh`, `scp`, `sftp` and `rsync`:
+
+![Terminal output setting up SSH for editors: the client confirms the configuration is ready, prints a safety reminder for VS Code and Cursor, and shows the generated local proxy rule.](../images/howto-ssh-config.svg)
 
 <!-- test: help (edits ~/.ssh) -->
 ```sh
 simstim ssh-config
 ```
 
-This writes `~/.ssh/simstim/config` and `~/.ssh/simstim/known_hosts` with a per-laptop Ed25519 host key, and asks before adding `Include ~/.ssh/simstim/config` to the top of `~/.ssh/config` (pass `-y` or `--yes` to add it without asking). Run `simstim ssh-config --remove` to undo both.
+`ssh-config` creates `~/.ssh/simstim/config` and `~/.ssh/simstim/known_hosts` with a per-laptop Ed25519 host key, and asks before prepending `Include ~/.ssh/simstim/config` to `~/.ssh/config` (pass `-y` or `--yes` to skip the prompt). Run `simstim ssh-config --remove` at any time to undo both cleanly.
 
-SSH ends in the client on your laptop, so no SSH daemon listens in the session. Only interactive shells, `exec`, `subsystem sftp` (`github.com/pkg/sftp`), and loopback `direct-tcpip` forwards are allowed. Agent forwarding (`-A`), X11 (`-X`), reverse port forwarding (`-R`), `SendEnv`, Unix socket forwards and non-loopback forwards are refused with a reply so no client hangs.
+Because SSH ends inside the client process on your laptop, no SSH daemon listens inside the session. Only interactive shells, `exec`, `subsystem sftp` (`github.com/pkg/sftp`) and loopback `direct-tcpip` forwards are permitted. Agent forwarding (`-A`), X11 (`-X`), reverse forwards (`-R`), `SendEnv`, Unix socket forwards and non-loopback forwards are refused cleanly so no client hangs.
 
-## Stopped sandboxes, ports and visibility
+## Stopped sandboxes, port forwards and visibility
 
-- **Waking:** connecting over SSH wakes a stopped sandbox automatically, just like `attach`.
-- **Port forwards:** on a walled session, SSH `direct-tcpip` forwards (`ssh -L` or an editor's port forward) only reach loopback ports that already have an active port grant. A port without a grant is refused with a hint naming `simstim policy allow port`. Grant a port first with [`simstim forward`](ports.md) or `simstim policy allow port`.
-- **Visibility and audit:** each SSH connection to a walled sandbox writes an `ssh_open` line (and `ssh_close` when it ends) to the session's `audit.jsonl`, keeps `idle_stop` from stopping the sandbox while you are editing, and shows `ssh` on the session's row in the launcher (`[ssh]` in `ls`, `SSH` in `show`) while open.
+- **Automatic wake:** connecting over SSH wakes a stopped sandbox automatically, just like `attach`.
+- **Port forwards require a grant:** on a walled session, SSH `direct-tcpip` forwards (`ssh -L` or an editor's built-in port forwarding) can reach only loopback ports that already have an active port grant. Unapproved ports are refused with a hint naming `simstim policy allow port`; grant a port first with [`simstim forward`](ports.md) or `simstim policy allow port`.
+- **Audit and idle protection:** every SSH connection to a walled sandbox logs `ssh_open` and `ssh_close` in the session's `audit.jsonl`, keeps `idle_stop` from putting the sandbox to sleep while you edit, and shows `ssh` on the session's row (`[ssh]` in `ls`, `SSH` in `show`, and in the launcher) while active.
 
-## Plain tools
+## Use plain SSH tools
 
-Once `ssh-config` is set up, standard SSH tools work unchanged:
+Once `ssh-config` is installed, standard tools connect by session and host name:
 
 <!-- test: skip (needs a running session) -->
 ```sh
@@ -60,8 +73,16 @@ rsync -av ./dir/ auth-fix.my-server.simstim:dir/
 
 ## Editor settings for walled sessions
 
-- **VS Code and Cursor:** set `"remote.SSH.localServerDownload": "always"` so the editor uploads its server over SFTP even when a session's network policy is narrowed (`balanced` or `locked`).
+When a session uses a restricted network policy (`balanced` or `locked`), tell your editor to upload its remote server binary from your laptop over SSH instead of downloading it from the internet inside the sandbox:
+
+- **VS Code and Cursor:** set `"remote.SSH.localServerDownload": "always"` in your user settings.
 - **Zed:** enable `upload_binary_over_ssh` in your Zed settings.
 
 > [!WARNING]
-> VS Code and Cursor run a remote extension host that can execute commands on your laptop by design. For a repository you do not trust, use plain `ssh`, `scp`, `sftp` or [`cp`](copy-files.md), or open the editor in restricted mode.
+> VS Code and Cursor run a remote extension host whose remote side can run commands on your laptop by design. For a repository you do not trust, use plain `ssh`, `scp`, `sftp` or [`simstim cp`](copy-files.md), or open the editor in restricted mode.
+
+## Next steps
+
+- [Copy files in and out of a session](copy-files.md) for quick checked file transfers without configuring SSH or an editor.
+- [Forward a port from a session](ports.md) to grant loopback ports for web previews and editor port forwarding.
+- [Pull work back from a session](pull.md) to bring reviewed git commits back to your local clone.

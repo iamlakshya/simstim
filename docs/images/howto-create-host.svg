@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="854" height="542" viewBox="0 0 854 542">
+<style>text{font-family:"JetBrains Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:14px;white-space:pre}</style>
+<rect width="854" height="542" rx="10" fill="#0B0E14"/>
+<circle cx="22" cy="20" r="6" fill="#FF5F57"/>
+<circle cx="42" cy="20" r="6" fill="#FEBC2E"/>
+<circle cx="62" cy="20" r="6" fill="#28C840"/>
+<text x="24.0" y="57.0" textLength="8.4" fill="#7FD962" font-weight="bold">$</text>
+<text x="32.4" y="57.0" textLength="798.0" fill="#BFBDB6"> simstim host create --help                                                                    </text>
+<text x="24.0" y="74.0" textLength="806.4" fill="#BFBDB6">Make a host and set it up in one step: a local Lima VM, a Docker container                      </text>
+<text x="24.0" y="91.0" textLength="806.4" fill="#BFBDB6">(experimental), or an E2B sandbox. Creating a host counts as consent to install                 </text>
+<text x="24.0" y="108.0" textLength="806.4" fill="#BFBDB6">the helper on it; what is installed, and where, is printed. The name defaults to                </text>
+<text x="24.0" y="125.0" textLength="806.4" fill="#BFBDB6">the provider's name. Local Lima and Docker hosts start trusted by default                       </text>
+<text x="24.0" y="142.0" textLength="806.4" fill="#BFBDB6">(--trusted=false overrides); E2B hosts start untrusted.                                         </text>
+<text x="24.0" y="176.0" textLength="806.4" fill="#BFBDB6">Usage:                                                                                          </text>
+<text x="24.0" y="193.0" textLength="806.4" fill="#BFBDB6">  simstim host create &lt;provider&gt; [&lt;name&gt;] [flags]                                               </text>
+<text x="24.0" y="227.0" textLength="806.4" fill="#BFBDB6">Examples:                                                                                       </text>
+<text x="24.0" y="244.0" textLength="806.4" fill="#BFBDB6">  simstim host create lima                                                                      </text>
+<text x="24.0" y="261.0" textLength="806.4" fill="#BFBDB6">  simstim host create docker test --image debian:stable-slim                                    </text>
+<text x="24.0" y="278.0" textLength="806.4" fill="#BFBDB6">  simstim host create e2b cloud --template simstim                                              </text>
+<text x="24.0" y="312.0" textLength="806.4" fill="#BFBDB6">Flags:                                                                                          </text>
+<text x="24.0" y="329.0" textLength="806.4" fill="#BFBDB6">      --autostart string       lima on macOS: start VM automatically:                           </text>
+<text x="24.0" y="346.0" textLength="806.4" fill="#BFBDB6">                               boot, login or off                                               </text>
+<text x="24.0" y="363.0" textLength="806.4" fill="#BFBDB6">      --cpus int               lima: CPUs (default 2)                                           </text>
+<text x="24.0" y="380.0" textLength="806.4" fill="#BFBDB6">      --disk size              lima: disk size, such as 40G (sparse: it                         </text>
+<text x="24.0" y="397.0" textLength="806.4" fill="#BFBDB6">                               grows as it fills) (default "40G")                               </text>
+<text x="24.0" y="414.0" textLength="806.4" fill="#BFBDB6">      --floor string           weakest sandbox level to pin: none,                              </text>
+<text x="24.0" y="431.0" textLength="806.4" fill="#BFBDB6">                               process, gvisor or microvm                                       </text>
+<text x="24.0" y="448.0" textLength="806.4" fill="#BFBDB6">  -h, --help                   help for create                                                  </text>
+<text x="24.0" y="465.0" textLength="806.4" fill="#BFBDB6">      --idle-stop string       stop after this long with no client and no                       </text>
+<text x="24.0" y="482.0" textLength="806.4" fill="#BFBDB6">                               working session, or never (lima: 30m, e2b: 15m)                  </text>
+</svg>

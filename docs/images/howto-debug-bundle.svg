@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="888" height="406" viewBox="0 0 888 406">
+<style>text{font-family:"JetBrains Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:14px;white-space:pre}</style>
+<rect width="888" height="406" rx="10" fill="#0B0E14"/>
+<circle cx="22" cy="20" r="6" fill="#FF5F57"/>
+<circle cx="42" cy="20" r="6" fill="#FEBC2E"/>
+<circle cx="62" cy="20" r="6" fill="#28C840"/>
+<text x="24.0" y="57.0" textLength="8.4" fill="#7FD962" font-weight="bold">$</text>
+<text x="32.4" y="57.0" textLength="831.6" fill="#BFBDB6"> simstim --debug config check                                                                      </text>
+<text x="24.0" y="74.0" textLength="840.0" fill="#BFBDB6">debug on: ~/.local/state/simstim/debug/client-20261205-023013-1756088.jsonl                         </text>
+<text x="24.0" y="91.0" textLength="840.0" fill="#BFBDB6">~/.config/simstim/config.toml: none yet                                                             </text>
+<text x="24.0" y="108.0" textLength="840.0" fill="#BFBDB6">~/.config/simstim/hosts.toml: none yet                                                              </text>
+<text x="24.0" y="125.0" textLength="840.0" fill="#BFBDB6">Layers for this folder: built-in -&gt; all                                                             </text>
+<text x="24.0" y="159.0" textLength="8.4" fill="#7FD962" font-weight="bold">$</text>
+<text x="32.4" y="159.0" textLength="831.6" fill="#BFBDB6"> simstim debug bundle                                                                              </text>
+<text x="24.0" y="176.0" textLength="840.0" fill="#BFBDB6">Wrote ~/example/simstim-debug-20261205-023013.tar.gz (6.4 KiB), with 6 files:                       </text>
+<text x="24.0" y="193.0" textLength="840.0" fill="#BFBDB6">  README.txt                                        1.5 KiB                                         </text>
+<text x="24.0" y="210.0" textLength="840.0" fill="#BFBDB6">  laptop/doctor.txt                                 235 bytes                                       </text>
+<text x="24.0" y="227.0" textLength="840.0" fill="#BFBDB6">  laptop/client-20261205-023013-1756088-cpu.pprof   222 bytes                                       </text>
+<text x="24.0" y="244.0" textLength="840.0" fill="#BFBDB6">  laptop/client-20261205-023013-1756088-heap.pprof  4.5 KiB                                         </text>
+<text x="24.0" y="261.0" textLength="840.0" fill="#BFBDB6">  laptop/client-20261205-023013-1756088.jsonl       628 bytes                                       </text>
+<text x="24.0" y="278.0" textLength="840.0" fill="#BFBDB6">  replaced.txt                                      190 bytes                                       </text>
+<text x="24.0" y="295.0" textLength="840.0" fill="#BFBDB6">In the archive, it replaced 2 home folders (replaced.txt).                                          </text>
+<text x="24.0" y="312.0" textLength="840.0" fill="#BFBDB6">Nothing was uploaded. Read the files before you attach them to an issue.                            </text>
+</svg>

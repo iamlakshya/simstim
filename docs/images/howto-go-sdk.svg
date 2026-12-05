@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="821" height="236" viewBox="0 0 821 236">
+<style>text{font-family:"JetBrains Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:14px;white-space:pre}</style>
+<rect width="821" height="236" rx="10" fill="#0B0E14"/>
+<circle cx="22" cy="20" r="6" fill="#FF5F57"/>
+<circle cx="42" cy="20" r="6" fill="#FEBC2E"/>
+<circle cx="62" cy="20" r="6" fill="#28C840"/>
+<text x="24.0" y="57.0" textLength="8.4" fill="#7FD962" font-weight="bold">$</text>
+<text x="32.4" y="57.0" textLength="764.4" fill="#BFBDB6"> go run ./cmd/list-hosts                                                                   </text>
+<text x="24.0" y="74.0" textLength="772.8" fill="#BFBDB6">api_level=1 compatible=1 methods=11                                                         </text>
+<text x="24.0" y="91.0" textLength="772.8" fill="#BFBDB6">has sessions.list: true                                                                     </text>
+<text x="24.0" y="108.0" textLength="772.8" fill="#BFBDB6">mac1   ssh=mac1.example           floor=process trusted=false                               </text>
+<text x="24.0" y="125.0" textLength="772.8" fill="#BFBDB6">mac2   ssh=mac2.example           floor=process trusted=false                               </text>
+<text x="24.0" y="142.0" textLength="772.8" fill="#BFBDB6">nuc    ssh=nuc.example            floor=microvm trusted=true                                </text>
+</svg>

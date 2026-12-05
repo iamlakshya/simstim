@@ -1,58 +1,68 @@
 # Create a host
 
-`host create` makes a host and sets it up in one step. It starts a VM, a container or a sandbox, installs the helper, and connects. `host rm --destroy` deletes it again. The design and its reasons are in [decision 0013](../contributing/decisions/0013-host-providers.md).
+Use `simstim host create` when you do not already have a Linux server and want a ready-to-use host set up in one command. It creates a local virtual machine, a test container or a cloud sandbox, installs the host helper, configures isolation walls and connects your laptop. When you are done with it, `simstim host rm <name> --destroy` deletes the machine and cleans up its config. The provider design is recorded in [decision 0013](../contributing/decisions/0013-host-providers.md).
 
-| Provider | What you get | How simstim reaches it | Account |
+![Terminal help listing the three built-in host providers — local Lima virtual machines, Docker test containers and cloud E2B sandboxes — with their sizing options and default trust levels.](../images/howto-create-host.svg)
+
+## Choose a provider
+
+| Provider | What you get | How the client reaches it | Account needed |
 | --- | --- | --- | --- |
-| `lima` | An Ubuntu LTS VM on your Mac or Linux machine | The system `ssh`, through Lima's own SSH config | None |
-| `docker` | A container, for testing (experimental) | `docker exec -i` | None |
-| `e2b` | An E2B sandbox in the cloud | E2B's own process API | An E2B account and API key |
+| `lima` | An Ubuntu LTS Linux VM on your Mac or Linux computer | System `ssh` through Lima's own SSH config | None |
+| `docker` | A local Linux container, for testing (experimental) | `docker exec -i` | None |
+| `e2b` | A small [E2B](https://e2b.dev) VM in the cloud that pauses when idle | E2B's process API | E2B account and API key |
 
-Creating a host counts as your consent to install the helper on it. `host create` still prints what it installs and where. Nothing new listens on the host: the door is sshd, or the provider's own exec API. Local `lima` and `docker` hosts start trusted (`trusted = true`, override with `--trusted=false`) because they run on your own machine; `e2b` hosts start untrusted (`trusted = false`).
+Creating a host counts as your consent to install the host helper on it; `host create` still prints everything it installs and where. Nothing new listens on the host — access travels over `sshd` or the provider's own `exec` API. Local `lima` and `docker` hosts start **trusted** (`trusted = true`; pass `--trusted=false` to override) because they run on your own machine, while `e2b` hosts start **untrusted** (`trusted = false`).
 
-## With the guided setup
+## Start with the guided setup
 
-`simstim setup` offers each provider when it asks where agents will run. It says whether this computer can use each one now: `limactl` or `docker` on your `PATH`, or an E2B key. If not, it shows the steps to install it, from the provider's own guide, and checks again. Then it makes the host, connects it, and offers the agent checklist and the logins ([install agents](install-agents.md#pick-them-from-a-checklist)). To skip the questions:
+`simstim setup` checks whether `limactl`, `docker` or an E2B API key is already available on your computer. If a tool is missing, it shows the provider's install steps and re-checks before creating the host, connecting it and offering the agent checklist ([install agents](install-agents.md#pick-them-from-a-checklist)). To skip interactive prompts:
 
 <!-- test: help (it makes a VM) -->
 ```sh
 simstim setup --create lima --name dev --agents claude --yes
 ```
 
-Press Ctrl+C while Lima or Docker makes the machine, and the setup deletes the half-made VM or container, so nothing is left behind. After that, the host is saved: `simstim host rm dev --destroy` deletes it. The launcher's setup (`s`) does the same, and Esc stops it.
+Press `Ctrl+C` while Lima or Docker is building the machine and setup removes the unfinished VM or container so nothing is left behind. Once saved, remove it with `simstim host rm dev --destroy`. The launcher's setup wizard (`s`) runs the same flow and cancels with `Esc`.
 
-## A local VM with Lima
+## Walkthrough: create a local VM with Lima
 
-[Lima](https://lima-vm.io) runs Linux VMs on macOS and Linux. It is free and needs no account. On an Apple silicon Mac (macOS 15 or later), [`simstim host add --local`](a-mac-as-a-host.md) downloads a pinned Lima 2.3.0 binary and sets up `limactl autostart` for you; use `host create lima` when you manage Lima yourself on macOS or Linux.
+[Lima](https://lima-vm.io) runs Linux virtual machines on macOS and Linux for free with no account. On an Apple silicon Mac (macOS 15 or later), [`simstim host add --local`](a-mac-as-a-host.md) downloads a pinned Lima 2.3.0 release and sets up automatic startup for you. Use `host create lima` when you install and manage Lima yourself on macOS or Linux.
 
-Install Lima 2.3.0 or later first: see [its install guide](https://lima-vm.io/docs/installation/). `host create` checks the version with `limactl --version`, and refuses an older Lima. Then create the host:
+### 1. Install Lima 2.3.0 or later
+
+Follow [Lima's installation guide](https://lima-vm.io/docs/installation/). `host create` checks `limactl --version` and refuses older Lima releases.
+
+### 2. Create and inspect the VM
 
 <!-- test: help (it creates a Lima VM) -->
 ```sh
-simstim host create lima dev
+simstim host create lima dev --cpus 2 --memory 4G --disk 40G
+simstim host status dev
+simstim host doctor dev
 ```
 
-What `host create lima dev` does:
+Here is what `host create lima dev` does:
 
-1. Makes the VM `simstim-dev` with 2 CPUs, 4 GiB of memory and a 40 GiB disk that grows as it fills. Change them with `--cpus`, `--memory` (such as `8G`) and `--disk` (such as `80G`; bare whole numbers still work as GiB and warn). The VM is made with Lima's `--plain`, so it cannot see your home folder, and its ports are not forwarded to your machine. At create time, a system provisioning script installs `bubblewrap`, loads Ubuntu's `bwrap-userns-restrict` AppArmor profile and adds the VM user to the `kvm` group, so `process` walls work out of the box (`wall_floor = "process"`).
-2. Installs the helper, turns on linger, pins the host's wall floor and sets up idle stop. The first time, with the image download, this took about a minute on an Apple silicon Mac.
-3. Ready for agents: install them with `simstim agents install claude dev` (or `simstim setup --host dev`), then start a walled session with `simstim run --host dev claude`.
+1. Creates the VM `simstim-dev` with 2 CPUs, 4 GiB of memory and a sparse 40 GiB disk that grows as it fills (change sizing with `--cpus`, `--memory` and `--disk`; bare whole numbers still work as GiB with a warning). It uses Lima's `--plain` mode, so the VM cannot mount your home folder and forwards no ports to your machine. A provisioning script installs `bubblewrap`, loads Ubuntu's `bwrap-userns-restrict` AppArmor profile and adds the VM user to the `kvm` group so `process` walls work right away (`wall_floor = "process"`).
+2. Installs the host helper, enables `systemd` linger, pins the host's wall floor and sets up idle power-off. On an Apple silicon Mac, the first run (including downloading the Ubuntu image) takes about a minute.
+3. Prepares the host for sessions: install an agent with `simstim agents install claude dev` (or `simstim setup --host dev`), then run `simstim run --host dev claude`.
 
-simstim reaches the VM with the system `ssh` and Lima's generated `ssh.config`, which its own generated config includes. Your `~/.ssh/config` is never changed.
+The client connects through your system `ssh` and Lima's generated `ssh.config` — your `~/.ssh/config` is never altered.
 
 ### Your Mac's loopback services
 
-Lima lets a VM reach the services on your Mac's loopback address, `127.0.0.1`, through the name `host.lima.internal`. Such a service can be a local database, a development server or a tool's local API. Without a change, an agent in the VM can connect to them too.
+By default, Lima allows a VM to reach services listening on your Mac's loopback address (`127.0.0.1`) via `host.lima.internal` — such as local databases, development servers or local APIs. Without closing that path, an agent inside the VM could connect to them too.
 
-On a Mac, `host create lima` closes this path:
+On macOS, `host create lima` closes loopback access automatically:
 
-- It makes the VM with Apple's Virtualization framework (Lima's `vz`), and sets Lima's `networkOpts.hostLoopback` to false. The VM then cannot connect to your Mac's loopback services.
-- Lima's `~/.lima/_config/override.yaml` wins over these settings. Before the VM first starts, `host create` checks them again. If the file keeps the path open, `host create` deletes the new VM and tells you which settings to remove from the file. It does the same when `default.yaml` or `override.yaml` gives every VM a `user-v2` network, which Lima cannot run with the path closed, and it names that network.
-- It also asks Lima for nested virtualisation, which `microvm` sandboxes need to run a VM inside the VM. macOS allows it on Apple M3 or later, with macOS 15 or later: inside that Lima VM, `/dev/kvm` is exposed and the VM user is already in the `kvm` group, so installing the pinned arm64 microvm runtime (`simstim-host wall install microvm`) and pulling the default root image (`simstim image pull default dev`) enables `microvm` walls ([sandboxes](sandboxes.md)). On an older Mac or older macOS release, Lima refuses nested virtualisation when the VM starts. `host create` then turns it off, starts the VM again, and says that the host gets no microvm sandboxes (it still runs `process` walls, or `gvisor` once installed). If the VM still does not start, `host create` deletes it, because no host names it yet. If `override.yaml` sets `nestedVirtualization: true`, the change has no effect: `host create` deletes the VM and tells you to remove that setting from the file.
+- It uses Apple's Virtualization framework (Lima's `vz` VM type) and sets `networkOpts.hostLoopback: false`, blocking connections from the VM to your Mac's `127.0.0.1`.
+- Lima's global `~/.lima/_config/override.yaml` overrides per-VM settings. Before starting the VM for the first time, `host create` inspects the merged settings. If `override.yaml` leaves loopback open — or if `default.yaml` or `override.yaml` forces a `user-v2` network, which cannot close loopback — `host create` deletes the new VM and tells you which settings to remove.
+- It also requests nested virtualisation so `microvm` sandboxes can run inside the VM. macOS supports nested virtualisation on Apple M3 or later with macOS 15 or later: `/dev/kvm` appears inside the VM and the VM user is already in the `kvm` group, so installing the pinned arm64 microvm runtime (`simstim-host wall install microvm`) and pulling the default root image (`simstim image pull default dev`) unlocks `microvm` walls ([sandboxes](sandboxes.md)). On an M1/M2 Mac or older macOS release, Lima refuses nested virtualisation; `host create` turns it off, starts the VM again and notes that the host uses `process` (or `gvisor` once installed) instead. If `override.yaml` pins `nestedVirtualization: true`, `host create` deletes the VM and tells you to remove that line.
 
-On Linux, Lima runs the VM with QEMU, which cannot close the path. `host create` and `host doctor` warn you about this. Run untrusted work on a remote host instead.
+On Linux, Lima uses QEMU, which cannot block host loopback. `host create` and `host doctor` warn about this; run untrusted repositories on a remote Linux host instead.
 
-`host doctor` checks the path of a Lima VM, on your computer, in its "laptop loopback" line. It warns for a VM that can still reach your loopback services, such as a VM made before this check. To close the path of such a VM, stop it, change the setting, and start it again:
+`host doctor` checks loopback isolation on its `laptop loopback` line. If an older `vz` VM can still reach your Mac's loopback services, stop it, edit its setting and start it again:
 
 <!-- test: skip (it changes a Lima VM) -->
 ```sh
@@ -61,7 +71,7 @@ limactl edit --set '.networkOpts.hostLoopback = false' simstim-dev
 limactl start simstim-dev
 ```
 
-This works only for a VM that uses `vz`. Lima refuses the setting for a VM on QEMU. On a Mac, replace a VM on QEMU with a new host, which uses `vz`:
+Lima accepts that setting only on `vz` VMs, not QEMU VMs. On a Mac, replace an older QEMU VM with a fresh `vz` host:
 
 <!-- test: skip (it deletes and makes a VM) -->
 ```sh
@@ -69,98 +79,106 @@ simstim host rm dev --destroy
 simstim host create lima dev
 ```
 
-Two cases need another step, and `host doctor` names it in its Try line:
+Two extra cases appear in `host doctor`'s `Try:` hint:
 
-- If `~/.lima/_config/override.yaml` sets `networkOpts.hostLoopback: true`, that file wins over the VM's own setting, and the edit above does nothing. Remove the setting from the file, then stop and start the VM.
-- A running VM keeps the network that it started with. If the VM's settings, or Lima's `default.yaml` or `override.yaml`, changed after the VM started, `host doctor` warns until you stop and start the VM.
+- If `~/.lima/_config/override.yaml` sets `networkOpts.hostLoopback: true`, it wins over the per-VM edit. Remove that line from `override.yaml`, then stop and start the VM.
+- A running VM keeps the network configuration it booted with. After editing VM settings or Lima's `default.yaml`/`override.yaml`, stop and start the VM so the change takes effect.
 
 ### Idle stop and wake
 
-- The VM powers itself off after 30 minutes with no client connected and no session working. A systemd user timer runs the check every few minutes; no daemon is added.
-- It needs passwordless sudo, which Lima gives. Without it there is no idle stop, and `host doctor` says so.
-- Change the time with `simstim host set dev idle=2h`, or turn it off with `simstim host set dev idle=never`.
-- Attach to a session, or run `simstim host start dev`, and the VM boots again. Sessions come back after the restart, and each agent resumes its own conversation.
-- The launcher does not start a stopped host when it opens. It shows the host as stopped instead.
+- A Lima VM created with `host create lima` powers off automatically after 30 minutes with no connected client and no working session. A `systemd` user timer runs the check every few minutes — no extra daemon is installed.
+- Idle power-off relies on passwordless `sudo` inside the VM (which Lima provides). Without it, idle stop is unavailable and `host doctor` says so.
+- Adjust the timeout with `simstim host set dev idle=2h`, or disable it with `simstim host set dev idle=never`.
+- Attaching to a session or running `simstim host start dev` boots the VM again; sessions restore automatically and each agent resumes its conversation.
+- Opening the launcher never wakes a stopped host; it shows the host as stopped until you choose to start or attach.
 
-## A container, for testing
+## Create a Docker container (experimental, for testing)
 
-The Docker provider is experimental. It proves the exec transport, and it runs in CI.
+The Docker provider proves the `exec` transport and runs in automated tests:
 
 <!-- test: help (it creates a Docker container) -->
 ```sh
 simstim host create docker test
 ```
 
-It starts a container from `debian:stable-slim` (change it with `--image`; the image needs `sh`, `bash` and coreutils) with `--init`, running `sleep infinity`, and adds a user called `user`. simstim reaches it with `docker exec -i`: no SSH and no port.
+It starts a container from `debian:stable-slim` (override with `--image`; the image must include `sh`, `bash` and coreutils) using `--init` and `sleep infinity`, adds a `user` account, and connects over `docker exec -i` with no SSH server and no open port.
 
-What does not work in a container:
+Limitations of a container host:
 
-- There is no systemd, so sessions run as detached processes, without memory caps, and they are not restored after a restart.
-- Without a unit for each session, a program in one session can still attach to, type into or stop another through its socket. `host doctor` reports the session sockets as weak ([security model](../explanation/security.md)).
-- Docker's default seccomp profile blocks `bubblewrap` and user namespaces, so the host's wall floor is `none`. Starting a session on it requires `--wall none --downgrade` (otherwise `new` fails with exit code 5, `wall_floor`).
-- `forward` needs SSH, so it does not work.
-- There is no idle stop. Stop the container with `simstim host stop test`.
+- No `systemd`, so sessions run as detached processes without memory caps and do not restore after a container restart.
+- Without per-session `systemd` units, a program in one session can reach another session's socket; `host doctor` reports session sockets as weak ([security model](../explanation/security.md)).
+- Docker's default seccomp profile blocks `bubblewrap` and user namespaces, pinning `wall_floor = "none"`. Starting a session requires `--wall none --downgrade` (otherwise `new` exits with code `5`, `wall_floor`).
+- `forward` relies on SSH and does not work on Docker hosts.
+- No automatic idle stop; stop the container manually with `simstim host stop test`.
 
 ## An E2B sandbox
 
-[E2B](https://e2b.dev) runs each sandbox as a small VM. A paused sandbox keeps its memory, so sessions are frozen, not killed, and it costs nothing while paused.
+[E2B](https://e2b.dev) runs each sandbox as a lightweight cloud VM. Pausing an E2B sandbox freezes its memory without killing processes and costs nothing while paused.
 
-1. **Your API key.** simstim looks for it in this order, when it needs it:
-   1. `E2B_API_KEY` in your environment;
-   2. the E2B CLI's own login (`e2b auth login`), which it reads and never changes;
-   3. a command that prints it, which you give with `--token-command`, for example a read from your keychain.
+1. **Supply your API key.** The client checks these sources in order when needed:
+   1. `E2B_API_KEY` in your environment.
+   2. The E2B CLI's own login (`e2b auth login`), read without modifying it.
+   3. A command passed via `--token-command` that prints the key (such as a keychain lookup).
 
-   simstim never writes the key down, logs it, or sends it to a host.
-2. **A template, once.** CPUs and memory belong to the template, and agents want 2 vCPUs and 4 GiB or more. Write `FROM e2bdev/base` into `e2b.Dockerfile`, then run:
+   Your API key is never written to disk, logged or sent to any host.
+2. **Build a template once.** CPUs and memory come from the template; agents work best with at least 2 vCPUs and 4 GiB of memory. Write `FROM e2bdev/base` into `e2b.Dockerfile`, then run:
 
+   <!-- test: skip (runs the external E2B CLI) -->
    ```sh
    e2b template create simstim --cpu-count 2 --memory-mb 4096
    ```
 
-   If the template is missing, `host create` says so and prints this command. Use another name with `--template`.
-
-Then create the E2B host:
+   If the template does not exist, `host create` prints this command for you. Pass `--template <name>` to use a different template name.
+3. **Create the host:**
 
 <!-- test: help (it creates an E2B sandbox) -->
 ```sh
 simstim host create e2b cloud
 ```
 
-The sandbox pauses when its lease runs out, does not wake for stray traffic, and keeps its URLs private.
+The sandbox pauses when its lease expires, never wakes for stray network traffic and keeps its URLs private.
 
-To make a fresh E2B sandbox for one session alone and destroy it automatically when you run `rm`, use `simstim new --machine e2b` with optional `[machines.e2b]` defaults in `config.toml` ([one provider machine per session](sandboxes.md#one-provider-machine-per-session)).
+To create a fresh E2B sandbox for one session alone and destroy it automatically on `rm`, use `simstim new --machine e2b` with optional `[machines.e2b]` defaults in `config.toml` ([one provider machine per session](sandboxes.md#one-provider-machine-per-session)).
 
-### The lease
+### How the E2B lease works
 
-- While any client is connected, it renews the sandbox's lease every minute: 60 minutes while a session is working, 15 when none is. When your laptop sleeps or closes, nobody renews it, and the sandbox pauses.
-- Change the times with `idle_stop` and `busy_lease` in `hosts.toml` (see [the configuration](../reference/config.md)).
-- Attaching to a session resumes a paused sandbox.
-- The lease is not an idle timer. An agent still working when the lease runs out is frozen, and its open request to its model fails on resume. On E2B's free plan, every run also stops after one hour.
+- While a client is connected, it renews the sandbox's lease every minute: 60 minutes while a session is working, 15 minutes when idle. When your laptop closes or sleeps, renewals stop and the sandbox pauses automatically.
+- Change those timers with `idle_stop` and `busy_lease` in `hosts.toml` ([configuration](../reference/config.md)).
+- Attaching to a session wakes a paused sandbox automatically.
+- Note that the lease is not an idle timer: an agent still working when the lease runs out freezes mid-request, and its open model request fails on resume. On E2B's free tier, every run also stops after one hour.
 
-### Limits
+### E2B limits
 
-- Keys travel in one request each by default. Set `stdin = "stream"` in the host's `[host.machine]` table to send them in one long request instead; this is not yet proved on E2B's servers.
-- `forward` needs SSH, so it does not work.
-- The E2B provider is built from E2B's public API spec and tested against recorded answers. No live E2B account was used to build it.
+- Keystrokes travel one request at a time by default. Setting `stdin = "stream"` under `[host.machine]` switches to a single streaming request (not yet tested against live E2B servers).
+- `forward` needs SSH and does not work on E2B hosts.
+- The E2B provider was built from E2B's public API specification and verified against recorded responses rather than a live E2B account.
 
 ## Remove or destroy a host
+
+Delete the VM, container or cloud sandbox along with its disk and remove it from `hosts.toml` and generated SSH configs:
 
 <!-- test: help (it deletes a host) -->
 ```sh
 simstim host rm dev --destroy
 ```
 
-At a terminal it asks you to type the host's name (or pass `--confirm dev` in a script). It refuses while a session is working, unless you pass `--force`. It deletes the VM, the container or the sandbox, with its disk, then removes the host from `hosts.toml` and its generated SSH config. Running `simstim host rm dev` without `--destroy` at a terminal asks whether to delete the machine too; pressing Enter forgets the host and leaves the machine intact.
+At a terminal it asks you to type the host's name (pass `--confirm dev` in scripts). It refuses while a session is actively working unless you add `--force`. Running `simstim host rm dev` without `--destroy` interactively asks whether to delete the underlying machine as well; pressing Enter forgets the host while leaving the machine untouched.
 
-## The commands
+## Provider host commands
 
-| Command | Does |
+| Command | What it does |
 | --- | --- |
-| `host create <provider> [<name>]` | Makes, bootstraps and connects a new host |
-| `host start <host>` | Starts or resumes it |
-| `host stop <host>` | Stops a VM or container, or pauses a sandbox |
-| `host status <host>` | Asks the provider whether it runs |
-| `host set <host> idle=<duration>\|never` | Sets the idle time (`host idle` still works and warns) |
-| `host rm <host> --destroy` | Deletes it and forgets it (`host destroy` still works and warns) |
+| `host create <provider> [<name>]` | Creates, bootstraps and connects a new host |
+| `host start <host>` | Starts a stopped VM/container or resumes a paused sandbox |
+| `host stop <host>` | Stops a VM/container or pauses a sandbox |
+| `host status <host>` | Queries the provider for the host's running state |
+| `host set <host> idle=<duration>\|never` | Changes idle stop (`host idle` still works with a warning) |
+| `host rm <host> --destroy` | Destroys the machine and removes the host (`host destroy` still works with a warning) |
 
-Every flag is in [the command reference](../reference/cli/host_create.md).
+All flags are listed in [the `host create` reference](../reference/cli/host_create.md).
+
+## Next steps
+
+- [Use a Mac as a host](a-mac-as-a-host.md) for the managed Apple silicon `--local` workflow with automatic startup.
+- [Add a host](add-a-host.md) to connect an existing Linux server over SSH.
+- [Sandboxes](sandboxes.md) to compare `process`, `gvisor` and `microvm` walls.

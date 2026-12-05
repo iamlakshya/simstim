@@ -1,0 +1,28 @@
+flowchart LR
+  accTitle: Host alerts reach your phone with your laptop shut so you can reply over SSH
+  accDescr: Left to right flow. When an agent session inside a sandbox wall needs input, finishes a long turn or fails while your laptop is shut, host alerts apply delay and rate caps and send directly to your ntfy topic, webhook or host command. Tapping the alert opens your phone SSH app straight to your host and session picker with no third-party relay.
+
+  subgraph host["Your host (laptop shut)"]
+    subgraph wall["Sandbox wall"]
+      session("Agent session\nneeds input or failed")
+    end
+    alerts{{"Host alerts\ndelay & rate cap"}}
+    session -->|event| alerts
+  end
+
+  dest["ntfy, webhook\nor host command"]
+  phone(["Your phone\nSSH app + picker"])
+
+  alerts -->|HTTPS or sh| dest
+  dest -->|tap alert| phone
+  session <-->|Your SSH| phone
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef gateway fill:#f1f1ef,stroke:#16181d,color:#16181d
+  classDef warn fill:#fdf0dc,stroke:#b86a00,color:#7a4600
+  class phone laptop
+  class session session
+  class alerts gateway
+  class dest warn
+  style wall fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4
