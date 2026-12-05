@@ -361,22 +361,27 @@ def drain(c):
         if sid:
             delete_session(c, envx, name, sid)
         if drained:
-            try:
-                ucode, uout, uerr = run_cmd([c.cli, "host", "set", c.HOST, "drain=off"], envx, 60)
-            except subprocess.TimeoutExpired:
-                c.ok(False, "drain: host set drain=off took more than 60 s")
-                return
-            c.ok(ucode == 0, "drain: host set %s drain=off clears the drain mark (%s)" % (c.HOST, last_line(uout + uerr)))
-            try:
-                log_raw = c.host_ssh("cat ~/.local/state/%s/drain.log" % c.NAME).stdout.decode(errors="replace")
-            except subprocess.CalledProcessError as e:
-                c.ok(False, "drain: could not read drain.log on %s (%s)" % (c.HOST, e))
-                return
-            entries = parse_drain_log(log_raw)
-            saw_drain = any(e.get("action") == "drain" and e.get("reason") == reason for e in entries)
-            saw_undrain = any(e.get("action") == "undrain" and e.get("previous_reason") == reason for e in entries)
-            c.ok(saw_drain and saw_undrain,
-                 "drain: drain.log records both drain and undrain for %s (drain=%s undrain=%s)" % (reason, saw_drain, saw_undrain))
+            _undrain_and_check_log(c, envx, reason)
+
+
+def _undrain_and_check_log(c, envx, reason):
+    """Clears the drain mark and verifies drain.log recorded both transitions."""
+    try:
+        ucode, uout, uerr = run_cmd([c.cli, "host", "set", c.HOST, "drain=off"], envx, 60)
+    except subprocess.TimeoutExpired:
+        c.ok(False, "drain: host set drain=off took more than 60 s")
+        return
+    c.ok(ucode == 0, "drain: host set %s drain=off clears the drain mark (%s)" % (c.HOST, last_line(uout + uerr)))
+    try:
+        log_raw = c.host_ssh("cat ~/.local/state/%s/drain.log" % c.NAME).stdout.decode(errors="replace")
+    except subprocess.CalledProcessError as e:
+        c.ok(False, "drain: could not read drain.log on %s (%s)" % (c.HOST, e))
+        return
+    entries = parse_drain_log(log_raw)
+    saw_drain = any(e.get("action") == "drain" and e.get("reason") == reason for e in entries)
+    saw_undrain = any(e.get("action") == "undrain" and e.get("previous_reason") == reason for e in entries)
+    c.ok(saw_drain and saw_undrain,
+         "drain: drain.log records both drain and undrain for %s (drain=%s undrain=%s)" % (reason, saw_drain, saw_undrain))
 
 
 def admission(c):

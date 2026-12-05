@@ -67,7 +67,8 @@ def run(c):
     try:
         fixture(c, repo, marks)
         try:
-            r = subprocess.run([c.cli, "new", c.HOST, "--name", session, "--dir", repo, "--worktree", "--detach", "--", "sleep", "600"],
+            wflags = list(c.wall_flags()) if hasattr(c, "wall_flags") else []
+            r = subprocess.run([c.cli, "new", c.HOST, "--name", session, "--dir", repo, "--worktree", "--detach"] + wflags + ["--", "sleep", "600"],
                                env=envx, capture_output=True, text=True, timeout=120)
             said = (r.stdout + r.stderr).strip()
         except subprocess.TimeoutExpired:

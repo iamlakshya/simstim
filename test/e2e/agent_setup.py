@@ -42,8 +42,19 @@ def run(c):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _wall_flags(c, args):
+    if any(a == "--wall" or a.startswith("--wall=") for a in args):
+        return ()
+    return tuple(c.wall_flags()) if hasattr(c, "wall_flags") else ()
+
+
 def new(c, envx, *args, stdin=subprocess.DEVNULL):
-    r = subprocess.run([c.cli, "new", c.HOST] + list(args), env=envx, stdin=stdin, capture_output=True, text=True, timeout=120)
+    args_list = list(args)
+    wflags = _wall_flags(c, args_list)
+    if wflags:
+        idx = args_list.index("--") if "--" in args_list else len(args_list)
+        args_list[idx:idx] = list(wflags)
+    r = subprocess.run([c.cli, "new", c.HOST] + args_list, env=envx, stdin=stdin, capture_output=True, text=True, timeout=120)
     m = re.search(r"Started [^/]+/(\w+)", r.stderr)  # a confirmation, on stderr
     return (m.group(1) if m else None), r
 
@@ -147,7 +158,8 @@ def setup_checks(c, envx, tmp, created):
         c.ok(b"AGENT-RAN" in out and b"SETUP-RAN" not in out, "setup: the skipped script did not run")
 
     # On a terminal, new asks; yes runs the script before the program, and is kept.
-    t = c.Term([c.cli, "new", c.HOST, "--dir", "~/e2e-setup-repo", "--name", "e2e-setup-ask", "--detach"] + prog, env=envx)
+    wflags = list(_wall_flags(c, ()))
+    t = c.Term([c.cli, "new", c.HOST, "--dir", "~/e2e-setup-repo", "--name", "e2e-setup-ask", "--detach"] + wflags + prog, env=envx)
     asked = t.wait_for(rb"Run it\? \[y/N\]", 60)
     c.ok(asked and b"has a setup script" in t.buf, "setup: new asks before it runs an untrusted repository's script")
     t.send(b"y\r")
@@ -185,7 +197,7 @@ def setup_checks(c, envx, tmp, created):
     if sid:
         out = screen(c, envx, sid, rb"AGENT-RAN")
         c.ok(b"AGENT-RAN" in out and b"SETUP-CHANGED" not in out, "setup: the changed script did not run")
-    t = c.Term([c.cli, "new", c.HOST, "--dir", "~/e2e-setup-repo", "--name", "e2e-setup-reask", "--detach"] + prog, env=envx)
+    t = c.Term([c.cli, "new", c.HOST, "--dir", "~/e2e-setup-repo", "--name", "e2e-setup-reask", "--detach"] + wflags + prog, env=envx)
     asked = t.wait_for(rb"Run it\? \[y/N\]", 60)
     c.ok(asked and b"changed after you trusted it" in t.buf, "setup: at a terminal, new asks again and says that the script changed")
     t.send(b"y\r")

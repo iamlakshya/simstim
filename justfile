@@ -103,6 +103,7 @@ test:
     scripts/with-clean-tmp.sh go run ./cmd/supply check-lock --lock guest/supply.lock
     scripts/with-clean-tmp.sh scripts/test-repro.sh
     scripts/with-clean-tmp.sh python3 scripts/test-scorecard-check.py
+    scripts/with-clean-tmp.sh python3 test/e2e/test_run.py
     scripts/with-clean-tmp.sh python3 test/e2e/test_sandbox_hosts.py
     scripts/with-clean-tmp.sh python3 test/e2e/test_session_sockets.py
     scripts/with-clean-tmp.sh python3 scripts/test-pins-watch.py

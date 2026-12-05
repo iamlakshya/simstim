@@ -57,6 +57,8 @@ jobs:
         run: scripts/check-scripts.sh
       - name: Public-readiness checker regression tests (offline)
         run: python3 scripts/test-scorecard-check.py
+      - name: End-to-end runner tests (offline)
+        run: python3 test/e2e/test_run.py
       - name: End-to-end cleanup tests (offline)
         run: python3 test/e2e/test_sandbox_hosts.py
       - name: Offline tests of the session sockets' end-to-end probe

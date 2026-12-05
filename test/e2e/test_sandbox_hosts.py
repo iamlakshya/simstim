@@ -6,7 +6,7 @@ passes only when the host confirms that the session is gone. A timeout, a
 failed command, an answer that is not JSON and an error for the host all
 fail it, and keep the throwaway folder.
 """
-import contextlib, io, json, os, shutil, subprocess, sys, tempfile, unittest
+import ast, contextlib, glob, io, json, os, shutil, subprocess, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sandbox_hosts as sh  # noqa: E402
@@ -237,6 +237,44 @@ class Drain(unittest.TestCase):
             drain_log_lines=[{"action": "drain", "reason": reason}],
         )
         self.assertFalse(results[-1][0], results)
+
+    def test_drain_reports_undrain_timeout(self):
+        doc_json = json.dumps({"health": [{"id": "drain", "severity": "blocks_new"}]})
+        results, _, _ = self.run_drain(
+            (0, "", ""),
+            (1, "", "draining"),
+            (0, doc_json, ""),
+            "timeout",  # drain=off times out in finally helper
+        )
+        self.assertFalse(results[-1][0], results)
+        self.assertIn("drain=off took more than 60 s", results[-1][1])
+
+    def test_e2e_scripts_have_no_control_flow_in_finally(self):
+        """PEP 765 (Python 3.14) emits SyntaxWarning for return/break/continue exiting finally."""
+        e2e_dir = os.path.dirname(os.path.abspath(__file__))
+        hits = []
+        for path in sorted(glob.glob(os.path.join(e2e_dir, "*.py"))):
+            with open(path, encoding="utf-8") as fh:
+                tree = ast.parse(fh.read(), filename=path)
+
+            def walk_finally(nodes, src=path, in_loop=False):
+                for node in nodes:
+                    if isinstance(node, ast.Return):
+                        hits.append((os.path.basename(src), node.lineno, "Return"))
+                    elif isinstance(node, (ast.Break, ast.Continue)) and not in_loop:
+                        hits.append((os.path.basename(src), node.lineno, type(node).__name__))
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        continue
+                    child_in_loop = in_loop or isinstance(node, (ast.For, ast.AsyncFor, ast.While))
+                    for child in ast.iter_child_nodes(node):
+                        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                            continue
+                        walk_finally([child], src, child_in_loop)
+
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Try) and n.finalbody:
+                    walk_finally(n.finalbody)
+        self.assertEqual(hits, [], f"PEP 765 control flow in finally: {hits}")
 
 
 if __name__ == "__main__":
