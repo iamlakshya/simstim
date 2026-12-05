@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 func TestCollectProjectConversationsSlugDirAndJSONLCWD(t *testing.T) {
@@ -91,8 +92,14 @@ func TestCollectProjectConversationsSlugDirAndJSONLCWD(t *testing.T) {
 		if err := os.MkdirAll(sessDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		matchLine := `{"type":"session_meta","payload":{"id":"s1","cwd":"` + canonProject + `"}}` + "\n"
-		winLine := `{"type":"session_meta","payload":{"id":"s2","cwd":"\\\\?\\` + canonProject + `"}}` + "\n"
+		matchLine := marshalJSONLine(t, map[string]any{
+			"type":    "session_meta",
+			"payload": map[string]string{"id": "s1", "cwd": canonProject},
+		})
+		winLine := marshalJSONLine(t, map[string]any{
+			"type":    "session_meta",
+			"payload": map[string]string{"id": "s2", "cwd": `\\?\` + canonProject},
+		})
 		otherLine := `{"type":"session_meta","payload":{"id":"s3","cwd":"/tmp/somewhere-else"}}` + "\n"
 		if err := os.WriteFile(filepath.Join(sessDir, "rollout-match.jsonl"), []byte(matchLine), 0o600); err != nil {
 			t.Fatal(err)
@@ -134,4 +141,24 @@ func TestCollectProjectConversationsSlugDirAndJSONLCWD(t *testing.T) {
 			t.Fatalf("tiny cap err = %v, want cp_too_big", err)
 		}
 	})
+}
+
+func TestNormalizeMatchedCWDAndCandidatePathsWindows(t *testing.T) {
+	if got := normalizeMatchedCWD(`C:\Work\dev\my-app`); got != "C:/Work/dev/my-app" {
+		t.Fatalf("normalizeMatchedCWD(win) = %q, want C:/Work/dev/my-app", got)
+	}
+	if got := normalizeMatchedCWD(`\\?\C:\Work\dev\my-app\`); got != "C:/Work/dev/my-app" {
+		t.Fatalf("normalizeMatchedCWD(win extended) = %q, want C:/Work/dev/my-app", got)
+	}
+	if got := normalizeMatchedCWD("/work/my-app/"); got != "/work/my-app" {
+		t.Fatalf("normalizeMatchedCWD(posix) = %q, want /work/my-app", got)
+	}
+	cands := remoteCandidateDirs(&Session{
+		Cwd:  "/work/my-app/",
+		Wall: &api.WallInfo{WorkspaceGuest: "/work/my-app"},
+	}, "/work/my-app", `C:\Work\dev\my-app`)
+	want := []string{"/work/my-app", "C:/Work/dev/my-app"}
+	if !slices.Equal(cands, want) {
+		t.Fatalf("remoteCandidateDirs = %q, want %q", cands, want)
+	}
 }

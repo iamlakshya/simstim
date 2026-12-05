@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -161,7 +162,7 @@ type lyingSizeHandler struct {
 }
 
 func (h *lyingSizeHandler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
-	if filepath.Base(r.Filepath) != h.name {
+	if path.Base(r.Filepath) != h.name {
 		return nil, os.ErrNotExist
 	}
 	return bytes.NewReader(h.payload), nil
@@ -170,7 +171,7 @@ func (h *lyingSizeHandler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 func (h *lyingSizeHandler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 	switch r.Method {
 	case "Stat", "Lstat":
-		if filepath.Base(r.Filepath) == h.name {
+		if path.Base(r.Filepath) == h.name {
 			return listerAt{fakeFileInfo{name: h.name, size: h.statedSize}}, nil
 		}
 		if r.Filepath == "/" || r.Filepath == "." {

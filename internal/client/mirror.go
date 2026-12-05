@@ -446,13 +446,13 @@ func resolveMirrorGuestPaths(homeDir, wsLocal, relSub string) (guestHome, wsGues
 	slashWS := filepath.ToSlash(filepath.Clean(wsLocal))
 	if !strings.HasPrefix(slashHome, "/") || !strings.HasPrefix(slashWS, "/") {
 		// Non-POSIX laptop paths (such as Windows drive paths) fall back to
-		// /home/agent and /work/<base> inside the Linux sandbox.
-		guestHome = api.DefaultGuestHome
-		base := filepath.Base(wsLocal)
-		if base == "" || base == "." || base == "/" {
-			base = "project"
+		// /home/agent and /work/<base> inside the Linux sandbox, while still
+		// refusing HOME itself or any ancestor containing HOME.
+		if err := checkNonPOSIXWorkspaceNotHome(homeDir, wsLocal); err != nil {
+			return "", "", "", err
 		}
-		wsGuest = path.Join("/work", base)
+		guestHome = api.DefaultGuestHome
+		wsGuest = path.Join("/work", nonPOSIXPathBase(wsLocal))
 		guestCwd = wsGuest
 		if relSub != "" {
 			guestCwd = path.Join(wsGuest, relSub)

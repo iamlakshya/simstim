@@ -1,6 +1,7 @@
 package client
 
 import (
+	"encoding/json"
 	"errors"
 	"go/parser"
 	"go/token"
@@ -71,6 +72,23 @@ func TestTestSFTPPathNormalizesWindowsPaths(t *testing.T) {
 	if got := testSFTPPath("C:/Users/me/tmp"); got != "/C:/Users/me/tmp" {
 		t.Fatalf("testSFTPPath(windows) = %q, want /C:/Users/me/tmp", got)
 	}
+}
+
+// setTestHome points both HOME and USERPROFILE at dir so os.UserHomeDir()
+// resolves dir on Unix and Windows alike.
+func setTestHome(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+}
+
+func marshalJSONLine(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	return string(b) + "\n"
 }
 
 func TestCPNeverImportsTar(t *testing.T) {

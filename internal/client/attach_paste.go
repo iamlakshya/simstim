@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -129,7 +130,16 @@ var attachReadDropped = readDropped
 
 // localFiles returns the paths in t if every token is an existing local regular file.
 func localFiles(t []byte) []string {
-	toks := splitShellWords(strings.TrimSpace(string(t)))
+	trimmed := strings.TrimSpace(string(t))
+	if trimmed == "" {
+		return nil
+	}
+	if runtime.GOOS == "windows" && filepath.IsAbs(trimmed) {
+		if st, err := os.Stat(trimmed); err == nil && st.Mode().IsRegular() {
+			return []string{trimmed}
+		}
+	}
+	toks := splitDroppedPaths(trimmed, runtime.GOOS == "windows")
 	if len(toks) == 0 || len(toks) > 20 {
 		return nil
 	}
@@ -143,6 +153,52 @@ func localFiles(t []byte) []string {
 		}
 	}
 	return toks
+}
+
+// splitDroppedPaths splits terminal-dropped file paths on whitespace. On Unix
+// it follows POSIX shell quoting and backslash escapes; on Windows backslashes
+// are path separators rather than escape characters, so only single and double
+// quotes group spaces.
+func splitDroppedPaths(s string, windows bool) []string {
+	if !windows {
+		return splitShellWords(s)
+	}
+	var out []string
+	var cur strings.Builder
+	var quote byte
+	inToken := false
+	for i := range len(s) {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+				continue
+			}
+			cur.WriteByte(c)
+			continue
+		}
+		switch c {
+		case ' ', '\t', '\r', '\n':
+			if inToken {
+				out = append(out, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		case '"', '\'':
+			quote = c
+			inToken = true
+		default:
+			cur.WriteByte(c)
+			inToken = true
+		}
+	}
+	if quote != 0 {
+		return nil
+	}
+	if inToken {
+		out = append(out, cur.String())
+	}
+	return out
 }
 
 // SplitShellWords splits s on unescaped whitespace, handling backslash escapes

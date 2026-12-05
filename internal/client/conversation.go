@@ -225,11 +225,7 @@ func conversationNotFoundError(agentKind, projectDir string) error {
 func candidateProjectPaths(projectDir, guestCwd string) []string {
 	var out []string
 	add := func(p string) {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			return
-		}
-		clean := filepath.ToSlash(filepath.Clean(p))
+		clean := cleanCandidatePath(p)
 		if clean != "" && clean != "." && !slices.Contains(out, clean) {
 			out = append(out, clean)
 		}

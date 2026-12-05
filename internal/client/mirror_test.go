@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ func TestPrepareMirrorFolderGitRepoDirtySubdirAndDetached(t *testing.T) {
 		t.Skip("git not installed")
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -88,14 +89,22 @@ func TestPrepareMirrorFolderGitRepoDirtySubdirAndDetached(t *testing.T) {
 	if pm.Mode != MirrorModeGit {
 		t.Fatalf("Mode = %q, want git", pm.Mode)
 	}
-	if pm.GuestHome != filepath.ToSlash(filepath.Clean(home)) {
-		t.Fatalf("GuestHome = %q, want %q", pm.GuestHome, home)
+	wantHome := filepath.ToSlash(filepath.Clean(home))
+	wantWS := filepath.ToSlash(filepath.Clean(repo))
+	wantCwd := filepath.ToSlash(filepath.Clean(sub))
+	if runtime.GOOS == "windows" {
+		wantHome = api.DefaultGuestHome
+		wantWS = "/work/demo"
+		wantCwd = "/work/demo/pkg/sub"
 	}
-	if pm.WorkspaceGuest != filepath.ToSlash(filepath.Clean(repo)) {
-		t.Fatalf("WorkspaceGuest = %q, want %q", pm.WorkspaceGuest, repo)
+	if pm.GuestHome != wantHome {
+		t.Fatalf("GuestHome = %q, want %q", pm.GuestHome, wantHome)
 	}
-	if pm.GuestCwd != filepath.ToSlash(filepath.Clean(sub)) {
-		t.Fatalf("GuestCwd = %q, want %q", pm.GuestCwd, sub)
+	if pm.WorkspaceGuest != wantWS {
+		t.Fatalf("WorkspaceGuest = %q, want %q", pm.WorkspaceGuest, wantWS)
+	}
+	if pm.GuestCwd != wantCwd {
+		t.Fatalf("GuestCwd = %q, want %q", pm.GuestCwd, wantCwd)
 	}
 	if pm.RepoOrigin != "github.com/org/demo" {
 		t.Fatalf("RepoOrigin = %q, want github.com/org/demo", pm.RepoOrigin)
@@ -131,7 +140,7 @@ func TestPrepareMirrorFolderRefusesSensitiveAndEnforcesCPMax(t *testing.T) {
 		t.Skip("git not installed")
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 
 	// Running directly in $HOME or a private folder (~/.ssh) is always refused,
 	// even under the default mirror_private = "skip".
@@ -213,14 +222,18 @@ func TestPrepareMirrorFolderRefusesSensitiveAndEnforcesCPMax(t *testing.T) {
 		t.Fatalf("PrepareMirrorFolder non-git: %v", err)
 	}
 	defer pm.Cleanup()
-	if pm.Mode != MirrorModeCopy || pm.WorkspaceGuest != filepath.ToSlash(filepath.Clean(plain)) {
-		t.Fatalf("unexpected non-git PreparedMirror: mode=%q ws=%q", pm.Mode, pm.WorkspaceGuest)
+	wantPlainWS := filepath.ToSlash(filepath.Clean(plain))
+	if runtime.GOOS == "windows" {
+		wantPlainWS = "/work/notes"
+	}
+	if pm.Mode != MirrorModeCopy || pm.WorkspaceGuest != wantPlainWS {
+		t.Fatalf("unexpected non-git PreparedMirror: mode=%q ws=%q want ws=%q", pm.Mode, pm.WorkspaceGuest, wantPlainWS)
 	}
 }
 
 func TestMirrorAgentsWithoutSettingsMirrorDoNotPanic(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	plain := filepath.Join(home, "work")
 	if err := os.MkdirAll(plain, 0o700); err != nil {
 		t.Fatal(err)
@@ -257,7 +270,7 @@ func TestPrepareMirrorFolderLeavesPrivateBehindInGitAndCopyModes(t *testing.T) {
 		t.Skip("git not installed")
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 
 	// 1. Git repo: untracked .env.local + certs/[dev].pem, newly staged secret.key,
 	//    modified tracked .env, plus allowed .env.example, edited main.go, and untracked notes.txt.
@@ -433,5 +446,30 @@ func TestPrepareMirrorFolderLeavesPrivateBehindInGitAndCopyModes(t *testing.T) {
 	bad.Sandbox.MirrorPrivate = "maybe"
 	if _, err := PrepareMirrorFolder(context.Background(), plain, "claude", bad, Host{Name: "vps"}, nil); !errors.As(err, &ue) || ue.Code != "bad_config" {
 		t.Fatalf("invalid mirror_private err = %v, want bad_config", err)
+	}
+}
+
+func TestResolveMirrorGuestPathsWindows(t *testing.T) {
+	gh, ws, cwd, err := resolveMirrorGuestPaths(`C:\Work\dev`, `C:\Work\dev\src\demo`, "pkg/sub")
+	if err != nil {
+		t.Fatalf("resolveMirrorGuestPaths valid windows project: %v", err)
+	}
+	if gh != api.DefaultGuestHome || ws != "/work/demo" || cwd != "/work/demo/pkg/sub" {
+		t.Fatalf("got (%q, %q, %q), want (%q, /work/demo, /work/demo/pkg/sub)", gh, ws, cwd, api.DefaultGuestHome)
+	}
+
+	var ue *UserError
+	for _, badWS := range []string{`C:\Work\dev`, `c:\work\dev\`, `C:\Work`, `C:\`} {
+		if _, _, _, err := resolveMirrorGuestPaths(`C:\Work\dev`, badWS, ""); !errors.As(err, &ue) || ue.Code != "bad_path" {
+			t.Fatalf("resolveMirrorGuestPaths(HOME, %q) = %v, want bad_path", badWS, err)
+		}
+	}
+
+	gh, ws, cwd, err = resolveMirrorGuestPaths(`C:\Work\dev`, `D:\`, "")
+	if err != nil {
+		t.Fatalf("resolveMirrorGuestPaths other drive root: %v", err)
+	}
+	if gh != api.DefaultGuestHome || ws != "/work/project" || cwd != "/work/project" {
+		t.Fatalf("drive root got (%q, %q, %q), want (%q, /work/project, /work/project)", gh, ws, cwd, api.DefaultGuestHome)
 	}
 }

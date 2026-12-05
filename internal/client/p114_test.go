@@ -93,7 +93,7 @@ func TestResolveEnvPrecedenceAndSecretRefusal(t *testing.T) {
 
 func TestParseAndValidateCopyIn(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 
 	skillsDir := filepath.Join(home, ".claude", "skills")
 	if err := os.MkdirAll(skillsDir, 0o700); err != nil {
@@ -255,9 +255,10 @@ func TestPrepareSeedsCleanAndDirtyNoCleanFilter(t *testing.T) {
 		t.Errorf("progress events did not list untracked.txt: %+v", events)
 	}
 
-	// Clone the produced bundle and verify the dirty commit's contents.
+	// Clone the produced bundle and verify the dirty commit's contents. Disable
+	// autocrlf so Windows Git does not rewrite LF blobs to CRLF on checkout.
 	cloneDir := filepath.Join(t.TempDir(), "cloned")
-	runTestGit(t, filepath.Dir(cloneDir), "clone", "--branch", "feature", seeds.Items[0].BundlePath, cloneDir)
+	runTestGit(t, filepath.Dir(cloneDir), "clone", "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "--branch", "feature", seeds.Items[0].BundlePath, cloneDir)
 	if got, err := os.ReadFile(filepath.Join(cloneDir, "keep.txt")); err != nil || string(got) != "v2-dirty\n" {
 		t.Errorf("cloned keep.txt = %q, err=%v", got, err)
 	}

@@ -84,7 +84,7 @@ func PrepareSeeds(ctx context.Context, dirs []string, explicitHostDir string, di
 
 	seenNames := map[string]string{}
 	if explicitHostDir != "" && explicitHostDir != "~" {
-		base := filepath.Base(strings.TrimRight(explicitHostDir, "/"))
+		base := path.Base(strings.TrimRight(explicitHostDir, "/"))
 		if base != "" && base != "." && base != "/" {
 			seenNames[base] = explicitHostDir
 		}

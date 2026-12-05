@@ -155,20 +155,22 @@ func TestBoundedSFTPReadDirAppliesToRemoteConversationWalkers(t *testing.T) {
 	if err := os.MkdirAll(codexDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	codexLine := marshalJSONLine(t, map[string]string{"cwd": canonProject})
 	for i := range 600 {
-		if err := os.WriteFile(filepath.Join(codexDir, fmt.Sprintf("rollout-%04d.jsonl", i)), []byte(`{"cwd":"`+canonProject+`"}`+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(codexDir, fmt.Sprintf("rollout-%04d.jsonl", i)), []byte(codexLine), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	sc, readdirCount := newCountingTestSFTP(t, remoteHome)
+	remoteHomeSFTP := testSFTPPath(remoteHome)
 	var ue *UserError
 
 	claudeSess := &Session{
 		ID:    "s1",
 		Agent: "claude",
 		Cwd:   canonProject,
-		Wall:  &api.WallInfo{Level: api.LevelProcess, GuestHome: remoteHome, WorkspaceGuest: canonProject},
+		Wall:  &api.WallInfo{Level: api.LevelProcess, GuestHome: remoteHomeSFTP, WorkspaceGuest: canonProject},
 	}
 	if _, err := ProbeSessionConversationOnWithOptions(sc, claudeSess, canonProject, ProbeConversationOptions{
 		HomeDir:    laptopHome,
@@ -185,7 +187,7 @@ func TestBoundedSFTPReadDirAppliesToRemoteConversationWalkers(t *testing.T) {
 		ID:    "s2",
 		Agent: "codex",
 		Cwd:   canonProject,
-		Wall:  &api.WallInfo{Level: api.LevelProcess, GuestHome: remoteHome, WorkspaceGuest: canonProject},
+		Wall:  &api.WallInfo{Level: api.LevelProcess, GuestHome: remoteHomeSFTP, WorkspaceGuest: canonProject},
 	}
 	if _, err := PullSessionConversationOn(sc, codexSess, canonProject, PullConversationOptions{
 		HomeDir:    laptopHome,

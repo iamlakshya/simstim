@@ -79,9 +79,8 @@ func extractJSONLCWD(line []byte) (string, bool) {
 }
 
 func normalizeMatchedCWD(raw string) string {
-	// Strip Windows extended-length prefix \\?\ when present.
-	raw = strings.TrimPrefix(raw, `\\?\`)
-	return filepath.ToSlash(filepath.Clean(raw))
+	// Strip Windows extended-length prefix \\?\ and normalise separators.
+	return cleanCandidatePath(raw)
 }
 
 func openConversationHomeBase(homeDir string) (*checkedBaseDir, error) {

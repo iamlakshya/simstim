@@ -285,14 +285,26 @@ func remoteConversationCwd(s *Session, fallback string) string {
 	return fallback
 }
 
+func cleanCandidatePath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	hadWinPrefix := strings.HasPrefix(p, `\\?\`)
+	p = strings.TrimPrefix(p, `\\?\`)
+	if strings.HasPrefix(p, "/") && !strings.ContainsRune(p, '\\') {
+		return path.Clean(p)
+	}
+	if hadWinPrefix || (len(p) >= 3 && isASCIIAlpha(p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')) {
+		return path.Clean(strings.ReplaceAll(p, `\`, "/"))
+	}
+	return filepath.ToSlash(filepath.Clean(p))
+}
+
 func remoteCandidateDirs(s *Session, remoteCwd, localCwd string) []string {
 	var out []string
 	add := func(p string) {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			return
-		}
-		c := filepath.ToSlash(filepath.Clean(p))
+		c := cleanCandidatePath(p)
 		if c != "" && c != "." && !slices.Contains(out, c) {
 			out = append(out, c)
 		}

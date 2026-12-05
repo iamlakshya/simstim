@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -431,4 +432,52 @@ func TestUploadAndDropPasteQuoteAndSanitizeRemotePath(t *testing.T) {
 			t.Fatalf("headless imageKey wrote notice %q (err=%v), want none", b, err)
 		}
 	})
+}
+
+func TestSplitDroppedPathsWindows(t *testing.T) {
+	cases := []struct {
+		name    string
+		in      string
+		windows bool
+		want    []string
+	}{
+		{
+			name:    "windows_unquoted_single",
+			in:      `C:\Work\dev\shot.png`,
+			windows: true,
+			want:    []string{`C:\Work\dev\shot.png`},
+		},
+		{
+			name:    "windows_quoted_with_spaces_and_second_file",
+			in:      `"C:\Work\my docs\shot.png" C:\Temp\other.png`,
+			windows: true,
+			want:    []string{`C:\Work\my docs\shot.png`, `C:\Temp\other.png`},
+		},
+		{
+			name:    "windows_single_quoted_unc",
+			in:      `'\\server\share\dir with space\pic.png'`,
+			windows: true,
+			want:    []string{`\\server\share\dir with space\pic.png`},
+		},
+		{
+			name:    "windows_unclosed_quote",
+			in:      `"C:\Work\dev\shot.png`,
+			windows: true,
+			want:    nil,
+		},
+		{
+			name:    "unix_backslash_space_escape",
+			in:      `/tmp/my\ dir/shot.png`,
+			windows: false,
+			want:    []string{`/tmp/my dir/shot.png`},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := splitDroppedPaths(tc.in, tc.windows)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("splitDroppedPaths(%q, windows=%v) = %q, want %q", tc.in, tc.windows, got, tc.want)
+			}
+		})
+	}
 }

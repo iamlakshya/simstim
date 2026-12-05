@@ -99,7 +99,7 @@ func TestUploadAndPullConversationOverSFTP(t *testing.T) {
 		Cwd:   canonProject,
 		Wall: &api.WallInfo{
 			Level:          api.LevelProcess,
-			GuestHome:      remoteHome,
+			GuestHome:      testSFTPPath(remoteHome),
 			WorkspaceGuest: canonProject,
 		},
 	}
@@ -182,7 +182,7 @@ func TestPullConversationFlagsSentinelsSecretsAndBlocksSymlinkEscape(t *testing.
 		Cwd:   canonProject,
 		Wall: &api.WallInfo{
 			Level:          api.LevelProcess,
-			GuestHome:      remoteHome,
+			GuestHome:      testSFTPPath(remoteHome),
 			WorkspaceGuest: canonProject,
 		},
 	}
@@ -251,7 +251,7 @@ func TestPullCodexJSONLCWDSelective(t *testing.T) {
 	if err := os.MkdirAll(remoteSessDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	wantBody := `{"type":"session_meta","payload":{"cwd":"` + canonProject + `"}}` + "\n" + `{"type":"turn","text":"done"}` + "\n"
+	wantBody := marshalJSONLine(t, map[string]any{"type": "session_meta", "payload": map[string]string{"cwd": canonProject}}) + `{"type":"turn","text":"done"}` + "\n"
 	otherBody := `{"type":"session_meta","payload":{"cwd":"/tmp/other"}}` + "\n"
 	if err := os.WriteFile(filepath.Join(remoteSessDir, "rollout-1.jsonl"), []byte(wantBody), 0o600); err != nil {
 		t.Fatal(err)
@@ -268,7 +268,7 @@ func TestPullCodexJSONLCWDSelective(t *testing.T) {
 		Cwd:   canonProject,
 		Wall: &api.WallInfo{
 			Level:          api.LevelProcess,
-			GuestHome:      remoteHome,
+			GuestHome:      testSFTPPath(remoteHome),
 			WorkspaceGuest: canonProject,
 		},
 	}
@@ -314,7 +314,7 @@ func TestProbeConversationRespectsConfiguredMaxBytesAndWalkBudgets(t *testing.T)
 		Cwd:   canonProject,
 		Wall: &api.WallInfo{
 			Level:          api.LevelProcess,
-			GuestHome:      remoteHome,
+			GuestHome:      testSFTPPath(remoteHome),
 			WorkspaceGuest: canonProject,
 		},
 	}
@@ -366,9 +366,10 @@ func TestStageRemoteConversationsMultiFileByteCapReportsAggregateBytes(t *testin
 	defer root.Close()
 
 	sc := newTestSFTP(t, remoteRoot)
+	remoteRootSFTP := testSFTPPath(remoteRoot)
 	files := []remoteConvFile{
-		{remotePath: remoteRoot + "/a.jsonl", destRel: ".claude/projects/p/a.jsonl", size: 60},
-		{remotePath: remoteRoot + "/b.jsonl", destRel: ".claude/projects/p/b.jsonl", size: 20}, // grew after listing
+		{remotePath: remoteRootSFTP + "/a.jsonl", destRel: ".claude/projects/p/a.jsonl", size: 60},
+		{remotePath: remoteRootSFTP + "/b.jsonl", destRel: ".claude/projects/p/b.jsonl", size: 20}, // grew after listing
 	}
 	opt := PullConversationOptions{HomeDir: laptopHome, MaxBytes: 100, MaxEntries: 10}
 	var ue *UserError
@@ -409,7 +410,7 @@ func TestPullConversationTransferTimeoutDoesNotExpireDuringConfirmFlagged(t *tes
 		Cwd:   canonProject,
 		Wall: &api.WallInfo{
 			Level:          api.LevelProcess,
-			GuestHome:      remoteHome,
+			GuestHome:      testSFTPPath(remoteHome),
 			WorkspaceGuest: canonProject,
 		},
 	}
