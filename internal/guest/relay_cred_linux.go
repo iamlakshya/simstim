@@ -5,6 +5,8 @@ package guest
 import (
 	"fmt"
 	"os"
+
+	"golang.org/x/sys/unix"
 )
 
 func chownOpenFileForAgent(f *os.File) error {
@@ -14,4 +16,15 @@ func chownOpenFileForAgent(f *os.File) error {
 		}
 	}
 	return nil
+}
+
+// openSelfPidfd opens a Linux pidfd pinning this guest init process so a
+// host-namespace holder can authenticate wall-init by kernel process identity
+// rather than by reusable PID number.
+func openSelfPidfd() (*os.File, error) {
+	fd, err := unix.PidfdOpen(os.Getpid(), 0)
+	if err != nil {
+		return nil, fmt.Errorf("open guest init pidfd: %w", err)
+	}
+	return os.NewFile(uintptr(fd), "guest-init-pidfd"), nil
 }

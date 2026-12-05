@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -30,12 +31,71 @@ type peer struct {
 	// that no other process has its pid. It is nil when the kernel gives
 	// no pidfd.
 	alive func() bool
+	// sameFD compares the connecting peer's pidfd against initFD when the
+	// kernel supplied SO_PEERPIDFD. It is nil without SO_PEERPIDFD.
+	sameFD func(initFD int) bool
 	// done closes the pidfd, when there is one.
 	done func()
 }
 
+// initPin pins the kernel identity of a host-namespace guest init process via
+// a retained pidfd so a live replacement process that recycles wall-init's PID
+// after exit can never impersonate it.
+type initPin struct {
+	mu      sync.RWMutex
+	pid     int
+	fd      int // >= 0 when backed by a real Linux pidfd; -1 in unit tests
+	closed  bool
+	aliveFn func() bool
+	closeFn func()
+}
+
+func (p *initPin) alive() bool {
+	if p == nil {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return !p.closed && p.aliveFn != nil && p.aliveFn()
+}
+
+func (p *initPin) matchesPeer(cp peer) bool {
+	if p == nil {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.closed || p.aliveFn == nil || !p.aliveFn() {
+		return false
+	}
+	if p.fd >= 0 && cp.sameFD != nil && !cp.sameFD(p.fd) {
+		return false
+	}
+	return true
+}
+
+func (p *initPin) close() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.closed = true
+	fn := p.closeFn
+	p.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 // readPeer is peerOf. Tests replace it.
 var readPeer = peerOf
+
+// openInitPin is openInitPidfd. Tests replace it.
+var openInitPin = openInitPidfd
 
 // peerPlace is where a peer process runs.
 type peerPlace uint8
@@ -314,8 +374,96 @@ func peerPlaceOf(id string, conn net.Conn) peerPlace {
 	return place
 }
 
+func (h *Holder) peerUnitID() string {
+	if h.guest != nil && h.guest.unitSessionID != "" {
+		return h.guest.unitSessionID
+	}
+	return h.id
+}
+
 func (h *Holder) placeOf(conn net.Conn) peerPlace {
-	return peerPlaceOf(h.id, conn)
+	return peerPlaceOf(h.peerUnitID(), conn)
+}
+
+// verifyHostGuestPlacement checks a host-namespace guest holder's own cgroup
+// placement against UnitName(id). It never fails open on unreadable or empty
+// cgroup files, wrong session units under the sessions' slice, unexpected
+// placement when requireUnit is true, or hidden cgroup namespaces while a
+// systemd user manager runs. Supported setups that legitimately have no
+// systemd unit (non-systemd Linux hosts such as Docker containers, or
+// non-Linux systems) return (false, nil), and on Linux the holder still
+// enforces init PID, UID and liveness checks on holder.sock.
+func verifyHostGuestPlacement(id string, requireUnit bool) (bool, error) {
+	b, err := SelfCgroup()
+	if err != nil {
+		if selfCgroupRequired || requireUnit {
+			return false, fmt.Errorf("cannot verify session unit placement (read cgroup: %w). Try: check /proc access on the host and start a new session", err)
+		}
+		return false, nil
+	}
+	paths, belowRoot := cgroupPaths(b)
+	if len(paths) == 0 {
+		if selfCgroupRequired || requireUnit {
+			return false, errors.New("cannot verify session unit placement (empty or unparseable cgroup file). Try: check /proc access on the host and start a new session")
+		}
+		return false, nil
+	}
+	switch placeAmong(paths, UnitName(id)) {
+	case placeOwn:
+		return true, nil
+	case placeInside:
+		return false, fmt.Errorf("holder is in the wrong systemd unit for session %s. Try: restart the session from outside any session", id)
+	case placeOutside:
+		// Checked below against requireUnit and cgroup namespace isolation.
+	}
+	if requireUnit {
+		return false, fmt.Errorf("holder is not running in expected systemd unit %s. Try: run `%s host doctor` to check the host's systemd user manager and restart the session", UnitName(id), brand.Name)
+	}
+	if selfCgroupRequired && !belowRoot {
+		selfNS, managerNS, nsErr := CgroupNamespaces()
+		if nsErr != nil || (managerNS != "" && selfNS != managerNS) {
+			return false, fmt.Errorf("holder cannot verify unit %s from another cgroup namespace. Try: restart the session from outside any session", UnitName(id))
+		}
+	}
+	return false, nil
+}
+
+// peerIsInit reports whether conn comes from the pinned host-namespace guest
+// init process pin running under the same user, and (when checkUnit is true)
+// in session id's own systemd unit.
+//
+// Because pin holds a pidfd opened for the original wall-init before
+// holder.sock existed, confirming pin.matchesPeer(p) after reading SO_PEERCRED
+// proves the original wall-init held pin.pid continuously across connect() and
+// has not exited. Once wall-init exits, pin stays permanently dead, refusing
+// any live replacement process that recycles pin.pid.
+func peerIsInit(id string, conn net.Conn, pin *initPin, checkUnit bool) bool {
+	if pin == nil || pin.pid <= 0 || !pin.alive() {
+		return false
+	}
+	p, err := readPeer(conn)
+	if err != nil {
+		return false
+	}
+	if p.done != nil {
+		defer p.done()
+	}
+	if p.pid != pin.pid || p.uid != os.Getuid() {
+		return false
+	}
+	if checkUnit {
+		b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(p.pid), "cgroup"))
+		if err != nil {
+			return false
+		}
+		if placeIn(b, UnitName(id)) != placeOwn {
+			return false
+		}
+	}
+	if p.alive != nil && !p.alive() {
+		return false
+	}
+	return pin.matchesPeer(p)
 }
 
 // pidfdAnswer says what the answer of getsockopt(SO_PEERPIDFD) means. A

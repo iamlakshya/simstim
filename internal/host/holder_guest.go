@@ -18,18 +18,22 @@ import (
 // guest init, so secret values stay in memory only and are never written to
 // disk (decision 0032).
 type GuestStartConfig struct {
-	Manifest    Manifest `json:"manifest"`
-	SecretEnv   []string `json:"secret_env,omitempty"`
-	Notes       []string `json:"notes,omitempty"`
-	AgentUID    int      `json:"agent_uid,omitempty"`
-	AgentGID    int      `json:"agent_gid,omitempty"`
-	AgentGroups []uint32 `json:"agent_groups,omitempty"`
-	HolderUID   int      `json:"holder_uid,omitempty"`
-	HolderGID   int      `json:"holder_gid,omitempty"`
-	HookGID     int      `json:"hook_gid,omitempty"`
-	AgentCgroup string   `json:"agent_cgroup,omitempty"`
-	RunHookKind string   `json:"run_hook_kind,omitempty"`
-	WorktreeNew bool     `json:"worktree_new,omitempty"`
+	Manifest      Manifest `json:"manifest"`
+	SecretEnv     []string `json:"secret_env,omitempty"`
+	Notes         []string `json:"notes,omitempty"`
+	AgentUID      int      `json:"agent_uid,omitempty"`
+	AgentGID      int      `json:"agent_gid,omitempty"`
+	AgentGroups   []uint32 `json:"agent_groups,omitempty"`
+	HolderUID     int      `json:"holder_uid,omitempty"`
+	HolderGID     int      `json:"holder_gid,omitempty"`
+	HookGID       int      `json:"hook_gid,omitempty"`
+	AgentCgroup   string   `json:"agent_cgroup,omitempty"`
+	RunHookKind   string   `json:"run_hook_kind,omitempty"`
+	WorktreeNew   bool     `json:"worktree_new,omitempty"`
+	HostPeerCheck bool     `json:"host_peer_check,omitempty"`
+	RequireUnit   bool     `json:"require_unit,omitempty"`
+	UnitSessionID string   `json:"unit_session_id,omitempty"`
+	InitPID       int      `json:"init_pid,omitempty"`
 }
 
 // GuestEvent is one event written by a guest-mode holder on fd 3 for guest
@@ -59,21 +63,26 @@ type GuestEvent struct {
 // guestConfig holds the guest-mode paths and event pipe when RunHolder runs
 // inside a wall under guest init.
 type guestConfig struct {
-	socket       string
-	hookSocket   string
-	manifestPath string
-	logPath      string
-	secretEnv    []string
-	notes        []string
-	agentUID     int
-	agentGID     int
-	agentGroups  []uint32
-	holderUID    int
-	holderGID    int
-	hookGID      int
-	agentCgroup  string
-	runHookKind  string
-	worktreeNew  bool
+	socket        string
+	hookSocket    string
+	manifestPath  string
+	logPath       string
+	secretEnv     []string
+	notes         []string
+	agentUID      int
+	agentGID      int
+	agentGroups   []uint32
+	holderUID     int
+	holderGID     int
+	hookGID       int
+	agentCgroup   string
+	runHookKind   string
+	worktreeNew   bool
+	hostPeerCheck bool
+	requireUnit   bool
+	unitSessionID string
+	initPID       int
+	initPin       *initPin
 
 	evMu               sync.Mutex
 	events             *os.File
@@ -128,6 +137,17 @@ func loadHolderManifest(id string) (*guestConfig, *Manifest, error) {
 		}
 		g.events = os.NewFile(3, "guest-events")
 	}
+	inheritedInitFD := -1
+	keepInitFD := false
+	if os.Getenv(brand.Env("GUEST_INIT_PIDFD")) == "4" {
+		syscall.CloseOnExec(4)
+		inheritedInitFD = 4
+		defer func() {
+			if !keepInitFD && inheritedInitFD >= 0 {
+				closeFD(inheritedInitFD)
+			}
+		}()
+	}
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 2<<20))
 	if err != nil {
 		return nil, nil, fmt.Errorf("read guest start config: %w", err)
@@ -148,6 +168,18 @@ func loadHolderManifest(id string) (*guestConfig, *Manifest, error) {
 		g.agentCgroup = cfg.AgentCgroup
 		g.runHookKind = cfg.RunHookKind
 		g.worktreeNew = cfg.WorktreeNew
+		g.hostPeerCheck = cfg.HostPeerCheck
+		g.requireUnit = cfg.RequireUnit
+		g.unitSessionID = cfg.UnitSessionID
+		g.initPID = cfg.InitPID
+		if inheritedInitFD >= 0 && cfg.HostPeerCheck {
+			keepInitFD = true // pinFromInheritedPidfd owns and closes on error
+			pin, err := pinFromInheritedPidfd(inheritedInitFD, cfg.InitPID)
+			if err != nil {
+				return nil, nil, fmt.Errorf("pin guest init identity: %w", err)
+			}
+			g.initPin = pin
+		}
 		m := cfg.Manifest
 		if m.ID == "" {
 			m.ID = id

@@ -105,6 +105,7 @@ type runner struct {
 	ctlW              *proto.Writer
 	initialized       bool
 	primarySession    string
+	requireUnit       bool
 	holders           map[string]*managedHolder
 	stoppingHolders   map[*managedHolder]struct{}
 	starting          map[string]*startingHolder

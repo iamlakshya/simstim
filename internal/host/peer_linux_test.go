@@ -14,6 +14,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/testhome"
+	"golang.org/x/sys/unix"
 )
 
 // peerListener listens on a Unix socket in a new folder, and returns it
@@ -215,5 +216,75 @@ func TestAnUnreapedConnectorCannotPassOnCgroupV1(t *testing.T) {
 		if place := h.placeOf(srv); place != placeInside {
 			t.Errorf("the zombie connector with %q is at place %d, want inside", file, place)
 		}
+	}
+}
+
+// A retained Linux pidfd pins wall-init's kernel process identity: it reads
+// alive and matches itself while wall-init runs, and immediately reports dead
+// (via POLLIN even while zombie, then ESRCH after reaping) once wall-init
+// exits — so a live replacement process cannot pass by recycling its PID.
+func TestInitPidfdDetectsExitAndRejectsReplacement(t *testing.T) {
+	cmd := exec.Command("/bin/sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	reaped := false
+	t.Cleanup(func() {
+		if !reaped {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		t.Fatalf("PidfdOpen(%d): %v", pid, err)
+	}
+	pin := newFDInitPin(fd, pid)
+	t.Cleanup(pin.close)
+
+	if gotPID, ok := pidfdInfoPID(fd); !ok || gotPID != pid {
+		t.Fatalf("pidfdInfoPID = (%d, %v), want (%d, true)", gotPID, ok, pid)
+	}
+	if !pin.alive() {
+		t.Fatal("initPin.alive() = false for running child, want true")
+	}
+
+	// Second pidfd to the same running process matches inode.
+	fdSame, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		t.Fatalf("second PidfdOpen(%d): %v", pid, err)
+	}
+	defer func() { _ = unix.Close(fdSame) }()
+	if !samePidfdInode(fd, fdSame) {
+		t.Fatal("samePidfdInode returned false for two pidfds of the same process")
+	}
+
+	// Kill child without reaping yet: zombie must ALREADY make pin.alive() false.
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if err != nil {
+			return false
+		}
+		f := strings.Fields(string(b))
+		return len(f) > 2 && f[2] == "Z"
+	})
+	if pin.alive() {
+		t.Fatal("initPin.alive() = true for exited zombie process, want false")
+	}
+
+	// Reap child: pin must stay permanently dead even if a live connector
+	// claims the recycled PID with a live SO_PEERPIDFD.
+	_ = cmd.Wait()
+	reaped = true
+	if pin.alive() {
+		t.Fatal("initPin.alive() = true after reaping, want false")
+	}
+	if pin.matchesPeer(peer{pid: pid, uid: os.Getuid(), alive: func() bool { return true }}) {
+		t.Fatal("initPin.matchesPeer() = true after init exited, want false")
 	}
 }

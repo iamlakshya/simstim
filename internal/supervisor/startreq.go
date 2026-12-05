@@ -115,6 +115,7 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) (guest.StartReq, e
 		ForkFromID:        forkFromID,
 		WallLevel:         wallLevel,
 		ImageRef:          host.SessionImageLabel(s.m),
+		RequireUnit:       s.peerCheck,
 	}, nil
 }
 

@@ -145,6 +145,7 @@ type StartReq struct {
 	DecoyFiles        []proto.DecoyFile `json:"decoy_files,omitempty"`
 	WallLevel         string            `json:"wall_level,omitempty"`
 	ImageRef          string            `json:"image_ref,omitempty"`
+	RequireUnit       bool              `json:"require_unit,omitempty"`
 }
 
 // SpawnReq is the arguments object of the ctl "spawn" request (spec 6.11, 10.3).
@@ -170,6 +171,7 @@ type SpawnReq struct {
 	BoundSecretEnv    string   `json:"bound_secret_env,omitempty"`
 	BoundPlaceholders []string `json:"bound_placeholders,omitempty"`
 	SubscriptionRoute string   `json:"subscription_route,omitempty"`
+	RequireUnit       bool     `json:"require_unit,omitempty"`
 }
 
 // SpawnResp is the result object of the ctl "spawn" request (spec 10.3).

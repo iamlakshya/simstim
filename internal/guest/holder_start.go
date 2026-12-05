@@ -103,6 +103,22 @@ func (r *runner) marshalHolderStartConfig(ctx context.Context, a StartReq, agent
 		RunHookKind: runHookKind,
 		WorktreeNew: a.WorktreeNew,
 	}
+	if !r.isIsolatedPIDNS() {
+		startCfg.HostPeerCheck = true
+		startCfg.InitPID = os.Getpid()
+		r.mu.Lock()
+		if a.RequireUnit {
+			r.requireUnit = true
+		}
+		requireUnit := a.RequireUnit || r.requireUnit
+		unitID := r.primarySession
+		r.mu.Unlock()
+		if unitID == "" {
+			unitID = a.Session
+		}
+		startCfg.RequireUnit = requireUnit
+		startCfg.UnitSessionID = unitID
+	}
 	if r.opts.MicroVM && os.Geteuid() == 0 {
 		startCfg.AgentUID = GuestAgentUID
 		startCfg.AgentGID = GuestAgentGID
@@ -140,9 +156,32 @@ func (r *runner) launchHolderProcess(
 	}
 	cmd.ExtraFiles = []*os.File{evW}
 	cmd.Env = guestHolderEnv(sockPath, hookPath, manifestPath, logPath, r.opts.WallNone)
+	var initPidfd *os.File
+	if !r.isIsolatedPIDNS() {
+		initPidfd, err = openSelfPidfd()
+		if err != nil {
+			_ = evR.Close()
+			_ = evW.Close()
+			if devnull != nil {
+				_ = devnull.Close()
+			}
+			return nil, nil, &proto.Error{
+				Code:    "start_failed",
+				Message: err.Error(),
+				Hint:    "Run on Linux 5.3 or later with pidfd support, or start a walled session.",
+			}
+		}
+		if initPidfd != nil {
+			cmd.ExtraFiles = append(cmd.ExtraFiles, initPidfd)
+			cmd.Env = append(cmd.Env, brand.Env("GUEST_INIT_PIDFD")+"=4")
+		}
+	}
 
 	mh, err := r.launchTrackedHolder(a.Session, cmd, sockPath, a.Cwd, a.WorkspaceGuest, agentEnv)
 	_ = evW.Close()
+	if initPidfd != nil {
+		_ = initPidfd.Close()
+	}
 	if devnull != nil {
 		_ = devnull.Close()
 	}

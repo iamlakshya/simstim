@@ -68,9 +68,18 @@ var (
 )
 
 // fullPeer reports whether the peer of conn, on the session socket, may do
-// everything: always without the peer check, and otherwise when it runs
-// outside every session.
+// everything: always without the peer check for legacy holders, otherwise when
+// it runs outside every session. For a host-namespace guest-mode holder on
+// Linux (or whenever peerCheck is active), only the session's guest init
+// process (by PID, UID, live pidfd, and unit when peerCheck is active) gets
+// full access: it never fails open to other peers.
 func (h *Holder) fullPeer(conn net.Conn) bool {
+	if h.guest != nil && h.guest.hostPeerCheck {
+		if !selfCgroupRequired && !h.peerCheck {
+			return true
+		}
+		return peerIsInit(h.peerUnitID(), conn, h.guest.initPin, h.peerCheck)
+	}
 	return !h.peerCheck || h.placeOf(conn) == placeOutside
 }
 
@@ -136,10 +145,52 @@ func (h *Holder) serveLimited(c *hclient, f proto.Frame) bool {
 	return false
 }
 
+func (h *Holder) closeInitPin() {
+	if h.guest != nil && h.guest.initPin != nil {
+		h.guest.initPin.close()
+	}
+}
+
+func (h *Holder) preparePeerCheck() (bool, error) {
+	if !h.isGuest() {
+		return inOwnUnit(h.id), nil
+	}
+	if !h.guest.hostPeerCheck {
+		return false, nil
+	}
+	peerCheck, err := verifyHostGuestPlacement(h.peerUnitID(), h.guest.requireUnit)
+	if err != nil {
+		return false, err
+	}
+	if !selfCgroupRequired && !peerCheck {
+		return false, nil
+	}
+	if h.guest.initPin == nil {
+		pin, err := openInitPin(h.guest.initPID)
+		if err != nil {
+			return false, err
+		}
+		h.guest.initPin = pin
+	}
+	if !h.guest.initPin.alive() {
+		return false, fmt.Errorf("guest init process %d is no longer running. Try: start a new session", h.guest.initPID)
+	}
+	return peerCheck, nil
+}
+
 // listen opens the session socket and the hook socket, each 0600 in a 0700
 // folder, and turns the peer check on when the holder runs in the unit that
 // launchHolder started for it.
-func (h *Holder) listen() error {
+func (h *Holder) listen() (retErr error) {
+	defer func() {
+		if retErr != nil {
+			h.closeInitPin()
+		}
+	}()
+	peerCheck, err := h.preparePeerCheck()
+	if err != nil {
+		return err
+	}
 	sock, hook := h.socketPath(), h.hookSocketPath()
 	if h.guest != nil && h.guest.holderUID > 0 {
 		if err := paths.EnsurePrivateDir(filepath.Dir(sock)); err != nil {
@@ -184,9 +235,7 @@ func (h *Holder) listen() error {
 		return err
 	}
 	h.ln, h.hookLn = ln, hookLn
-	if !h.isGuest() {
-		h.peerCheck = inOwnUnit(h.id)
-	}
+	h.peerCheck = peerCheck
 	h.log.Info("sockets open", "peer_check", h.peerCheck)
 	return nil
 }
@@ -216,6 +265,7 @@ func (h *Holder) closeSockets() {
 		}
 	}
 	h.closeAllConns()
+	h.closeInitPin()
 	os.Remove(h.socketPath())
 	os.Remove(h.hookSocketPath())
 	RemoveResourceStats(h.id)

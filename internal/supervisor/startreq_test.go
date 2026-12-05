@@ -49,5 +49,27 @@ func TestBuildStartReqPropagatesWallAndImage(t *testing.T) {
 		if req.WallLevel != api.LevelNone || req.ImageRef != "" {
 			t.Errorf("unwalled req = (level=%q, image=%q), want (none, empty)", req.WallLevel, req.ImageRef)
 		}
+		if req.RequireUnit {
+			t.Errorf("RequireUnit = true when s.peerCheck=false, want false")
+		}
+	})
+
+	t.Run("peerCheck propagates RequireUnit", func(t *testing.T) {
+		s := &Supervisor{
+			id:        "efgh6789",
+			peerCheck: true,
+			m: &host.Manifest{
+				ID:   "efgh6789",
+				Name: "unwalled",
+				Wall: &host.WallRecord{Level: api.LevelNone, Driver: api.LevelNone},
+			},
+		}
+		req, err := s.buildStartReq(nil, nil)
+		if err != nil {
+			t.Fatalf("buildStartReq: %v", err)
+		}
+		if !req.RequireUnit {
+			t.Errorf("RequireUnit = false when s.peerCheck=true, want true")
+		}
 	})
 }

@@ -130,6 +130,7 @@ func (r *runner) spawnHolder(ctx context.Context, a SpawnReq, startReplied <-cha
 		BoundSecretEnv:    a.BoundSecretEnv,
 		BoundPlaceholders: boundPlaceholders,
 		SubscriptionRoute: a.SubscriptionRoute,
+		RequireUnit:       a.RequireUnit,
 	}, startReplied)
 	if perr != nil {
 		return nil, perr

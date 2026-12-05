@@ -195,6 +195,7 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 		BoundSecretEnv:    boundSecretEnv,
 		BoundPlaceholders: boundPlaceholders,
 		SubscriptionRoute: subscriptionRoute,
+		RequireUnit:       s.peerCheck,
 	}
 	resp, err := s.ctlCall(ctx, "spawn", spawnReq)
 	clear(spawnReq.Secrets)
