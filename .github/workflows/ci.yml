@@ -305,7 +305,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - uses: astral-sh/setup-uv@18d369b23da25a81e9458561248e1aafff6a70fa # v10.3.1
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           enable-cache: false
       - run: scripts/setup.sh --only gitleaks,scorecard,node,pnpm,typos,vale,lychee
